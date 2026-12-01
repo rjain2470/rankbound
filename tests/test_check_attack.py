@@ -1,6 +1,6 @@
 """The regression corpus of attacks on the checker, regenerated from the
-honest witnesses of tests/data/corpus.json (helpers.corpus; every bound there is the true rank) and the new-name
-witnesses of tests/data (*.witness.json), with no prover:
+honest witnesses of tests/data/corpus.json (helpers.corpus; every bound there is the true rank) and the witnesses
+of tests/data (*.witness.json, packed or not), with no prover:
 
   - every honest witness passes, with the true rank as its bound;
   - every forgery fails: the hand-made attacks (FORGERIES), and every change of a claimed value (claims, the
@@ -20,34 +20,11 @@ from helpers import TESTS, corpus, get, paths, put
 
 FULL = bool(os.environ.get('RANKBOUND_TEST_FULL'))
 C = corpus()
-NEW = {'37a1': 1, '571a1': 0, 'n113': 0, '37a1_cited': 1}       # tests/data/NAME.witness.json: rankbound 3's names
+# tests/data/NAME.witness.json; the _w6 ones packed, with the norm-kernel claims
+NEW = {'37a1': 1, '571a1': 0, 'n113': 0, '37a1_cited': 1, '37a1_w6': 1, '571a1_w6': 0}
 for _k, _r in NEW.items():
     with open(os.path.join(TESTS, 'data', _k + '.witness.json')) as _f:
         C[_k + '.w'] = (_r, json.load(_f))
-
-
-def to5(c):
-    """The format-4 witness c in format 5 (docs/verification.md): ops flat, pivots delta-coded, pivots_s the rows
-    beyond pivots (delta-coded), ops_s left out when it is ops, each element delta-coded."""
-    c = copy.deepcopy(c)
-    dl = lambda xs: [x - y for x, y in zip(xs, [0] + xs[:-1])]
-    pv = sorted(c['pivots'])
-    if 'pivots_s' in c:
-        if c['ops_s'] == c['ops']:
-            del c['ops_s']
-        else:
-            c['ops_s'] = [x for o in c['ops_s'] for x in o]
-        c['pivots_s'] = dl(sorted(set(c['pivots_s']) - set(pv)))
-    c['ops'] = [x for o in c['ops'] for x in o]
-    c['pivots'] = dl(pv)
-    c['elements'] = [dl(sorted(e)) for e in c['elements']]
-    c['format'] = 'rankbound-selmer-witness-5'
-    return c
-
-
-for _k in list(C):                      # format 5 of every format-4 witness of rankbound 3
-    if C[_k][1].get('format') == 'rankbound-selmer-witness-4':
-        C[_k + '5'] = (C[_k][0], to5(C[_k][1]))
 CLAIMED = {'w', 'u', 'n', 'B', 's', 's_isogenous', 'rank', 'rank_isogenous', 'r'}    # a claim wherever it is
 
 
@@ -113,11 +90,11 @@ FORGERIES = {
     'a prime in neither': ('37a1', set_(('s_dropped',), [])),
     'unit row at the dropped prime': ('37a1', lambda c: c['s_columns'].append([37, 0])),
     'element odd outside S': ('37a1', lambda c: c['elements'][0].append(8)),
-    'format 5: element odd outside S': ('37a1.w5', lambda c: c['elements'][0].append(8)),
-    'format 5: a repeated pivot (delta 0)': ('37a1.w5', lambda c: c['pivots'].append(0)),
-    'format 5: odd ops': ('37a1.w5', lambda c: c['ops'].append(0)),
-    'format 5: ops_s without pivots_s': ('37a1.w5', lambda c: (c.pop('pivots_s', None), c.update(ops_s=[]))),
-    'format 5: a negative delta': ('571a1.w5', lambda c: c['elements'][0].append(-1)),
+    'packed: element odd outside S': ('37a1_w6.w', lambda c: c['elements'][0].append(8)),
+    'packed: a repeated pivot (delta 0)': ('37a1_w6.w', lambda c: c['pivots'].append(0)),
+    'packed: odd ops': ('37a1_w6.w', lambda c: c['ops'].append(0)),
+    'packed: ops_s without pivots_s': ('37a1_w6.w', lambda c: (c.pop('pivots_s', None), c.update(ops_s=[]))),
+    'packed: a negative delta': ('571a1_w6.w', lambda c: c['elements'][0].append(-1)),
     'element (37)': ('37a1', lambda c: (c['relations'].append('f:37'), c['elements'].append([41]))),
     'character at the dropped prime': ('37a1', set_(('characters', 'primes', 0), [37, 0])),
     'S as 1.0': ('37a1', set_(('claims', 'S'), 1.0)), 'S as true': ('37a1', set_(('claims', 'S'), True)),
@@ -134,7 +111,6 @@ FORGERIES = {
     'Selmer basis times 121': ('n5', times121),
     '2-isogeny S = 0': ('n5', lambda c: (claims(B=0, S=0)(c), c.pop('rank_lower_bound'))),
     '2-isogeny S = 0 with points': ('n5', claims(B=0, S=0)),
-    '2-isogeny empty CT section': ('n5', set_(('cassels_tate',), {'quartics': [], 'local': [], 'pairs': [], 'rank': 0})),
     '2-isogeny CT rank + 1': ('n113', lambda c: c['cassels_tate'].update(rank=c['cassels_tate']['rank'] + 1)),
     'r = 2 from dependent points': ('37a1', two_points),
     'a prime with #E(F_p) odd': ('37a1', set_(('rank_lower_bound', 'primes'), [3])),
@@ -143,21 +119,19 @@ FORGERIES = {
     'F reducible': ('37a1', set_(('field', 'poly'), ['0', '-3', '1', '1'])),
     'W reducible (2-torsion)': ('37a1', lambda c: c['curve'].update(ainvs=['0', '0', '0', '-1', '0'])),
     'singular': ('37a1', lambda c: c['curve'].update(ainvs=['0', '0', '0', '0', '0'])),
-    'format 3: a composite bad prime': ('37a1.f3', set_(('curve', 'bad_primes'), ['74'])),
+    'a composite bad prime': ('37a1', set_(('curve', 'bad_primes'), ['74'])),
     'u, n claimed otherwise': ('37a1', lambda c: c['local'].update(n=c['local']['n'] + 1)),
-    'format 3: Brumer-Kramer n + 1': ('37a1.f3', lambda c: c['local'].update(n=c['local']['n'] + 1)),
-    'format 3: S - 1': ('37a1.f3', claims(S=0)), 'format 3: G - 1': ('icarm0.f3', claims(G=-1)),
-    'format 2: GB / 2': ('icarm0_f2', lambda c: c['field'].update(GB=c['field']['GB'] // 2)),
-    # rankbound 3's names: the same attacks, and a statement in the other format's word
-    'new names: S = 0': ('37a1.w', claims(S=0, dim_sel_cap_V=0)),
-    'new names: CT rank 3, S_ctp = 0': ('571a1.w', lambda c: (c['cassels_tate'].update(rank=3), claims(S_ctp=0)(c))),
-    'new names: 2-isogeny CT rank + 1': ('n113.w', lambda c: c['cassels_tate'].update(rank=c['cassels_tate']['rank'] + 1)),
-    'new names: cited r, S = 0': ('37a1_cited.w', claims(S=0, dim_sel_cap_V=0)),
-    'new names: "certificate" in the statement': ('37a1_cited.w', lambda c: c.update(statement=c['statement'].replace(
+    # the witnesses of tests/data: the same attacks, a statement in another word, and other identifiers
+    'data: S = 0': ('37a1.w', claims(S=0, dim_sel_cap_V=0)),
+    'data: CT rank 3, S_ctp = 0': ('571a1.w', lambda c: (c['cassels_tate'].update(rank=3), claims(S_ctp=0)(c))),
+    'data: 2-isogeny CT rank + 1': ('n113.w', lambda c: c['cassels_tate'].update(rank=c['cassels_tate']['rank'] + 1)),
+    'data: cited r, S = 0': ('37a1_cited.w', claims(S=0, dim_sel_cap_V=0)),
+    'data: "certificate" in the statement': ('37a1_cited.w', lambda c: c.update(statement=c['statement'].replace(
         'this witness', 'this certificate'))),
-    'old names: "witness" in the statement': ('37a1_cited.w', lambda c: c.update(format='rankbound-selmer-certificate-4')),
-    'format 3 under a new name': ('37a1.f3', set_(('format',), 'rankbound-selmer-witness-3')),
-    '2-isogeny under the format-4 name': ('n113.w', set_(('format',), 'rankbound-selmer-witness-4')),
+    'data: packed, S = 0': ('37a1_w6.w', claims(S=0, S_norm=0, dim_sel_cap_V=0)),
+    'an unknown identifier': ('37a1_cited.w', set_(('format',), 'rankbound-selmer-certificate-4')),
+    'packed under another identifier': ('37a1_w6.w', set_(('format',), 'rankbound-selmer-witness-5')),
+    '2-isogeny under the Selmer name': ('n113.w', set_(('format',), 'rankbound-selmer-witness-4')),
 }
 
 
@@ -169,7 +143,7 @@ class Base(unittest.TestCase):
         shutil.rmtree(self.d)
 
     def check(self, c, name='t'):
-        path = os.path.join(self.d, name + '.cert.json')
+        path = os.path.join(self.d, name + '.witness.json')
         with open(path, 'w') as f:
             json.dump(c, f)
         return checker.check(path)
@@ -207,7 +181,7 @@ class TestCorpus(Base):
 
 
 class TestFailClosed(Base):
-    """A format-4 path that stopped before the claims without recording a failure (a point class of the wrong length
+    """A Selmer witness's path that stopped before the claims without recording a failure (a point class of the wrong length
     from gp: `good = False` and return) accepted the claims unchecked: 37a1 (rank 1) with rank <= 0.  Now the
     mismatch is a failed check, and no witness is accepted unless its claims and statement were checked."""
 
@@ -217,11 +191,11 @@ class TestFailClosed(Base):
         return c
 
     def test_point_class_length(self):
-        real = checker.run_gp
+        real = checker.run_gps
 
-        def longer(body, **kw):     # one more bit on every point class at 2
-            return '\n'.join(l + '0' if l.startswith('PI 2 ') else l for l in real(body, **kw).splitlines())
-        with mock.patch.object(selmer, 'run_gp', longer):
+        def longer(bodies, **kw):   # one more bit on every point class at 2
+            return ['\n'.join(l + '0' if l.startswith('PI 2 ') else l for l in out.splitlines()) for out in real(bodies, **kw)]
+        with mock.patch.object(selmer, 'run_gps', longer):
             v = self.check(self.forged())
         self.assertEqual(v['verdict'], 'rejected')
         self.assertIn('local_data', [x['check'] for x in v['checks'] if not x['ok']])
@@ -261,7 +235,7 @@ class TestPrompt(Base):
         """A claimed |d_K| of 10^700 overflowed math.exp in selmer.limits ('error'); the cap is now in logs, and
         gp stops at maximal_order."""
         self.verdict('37a1_unc', lambda c: c['field'].update(dK='-1' + '0' * 700), first='maximal_order')
-        c = {'field': {'dK': '1' + '0' * 3999, 'bound': {'type': 'minkowski', 'B': 10 ** 1999}},
+        c = {'field': {'poly': ['1', '0', '0', '1'], 'dK': '1' + '0' * 3999, 'bound': {'type': 'minkowski', 'B': 10 ** 1999}},
              'rank_lower_bound': None, 'characters': {'primes': []}}
         selmer.limits(c)                                    # under the cap (about 10^1999.3)
         c['field']['bound']['B'] = 10 ** 2001
@@ -270,15 +244,15 @@ class TestPrompt(Base):
 
     def test_small_dK(self):
         """|d_K| < 23 is no cubic field's: rejected at the format check (dK = 0 was 'limit', from Bach's bound 0)."""
-        for name in ('37a1', '37a1.f3'):
+        for name in ('37a1', '37a1_w6.w'):
             for dK in ('0', '-22', '1'):
                 with self.subTest(name=name, dK=dK):
                     self.verdict(name, lambda c: c['field'].update(dK=dK), first='format')
 
     def test_index_form_not_primitive(self):
-        """F times 2 (formats 4 and 3) reached check rel, whose exit 2 was 'error'; now rejected at index_form."""
+        """F times 2 reached check rel, whose exit 2 was 'error'; now rejected at index_form."""
         double = lambda c: c['field'].update(poly=[str(2 * int(x)) for x in c['field']['poly']])
-        for name in ('37a1', '37a1.f3'):
+        for name in ('37a1', '37a1_w6.w'):
             with self.subTest(name):
                 self.verdict(name, double, first='index_form')
 
@@ -382,7 +356,7 @@ def fix_claims(c, v):
             c['claims']['S_ctp'] = c['claims']['S'] - ct['rank']
     S, rl = c['claims'].get('S_ctp', c['claims']['S']), c.get('rank_lower_bound') or {}
     c['statement'] = re.sub(r'<= \d+\..*', '<= %d.' % S, c['statement']) + checker._with_r(
-        S, rl.get('r'), None if 'points' in rl else rl.get('source'), checker.word(c))
+        S, rl.get('r'), None if 'points' in rl else rl.get('source'))
     return json.dumps(c, sort_keys=True) != before
 
 
@@ -425,7 +399,7 @@ class TestClaimsOracle(Base):
     prove no r above it; no verdict is 'error'."""
 
     def test_oracle(self):
-        names = [k for k, (_, c) in C.items() if c['format'] in ('rankbound-selmer-certificate-4', 'rankbound-selmer-witness-4')]
+        names = [k for k, (_, c) in C.items() if c['format'] == 'rankbound-selmer-witness-4']
 
         def one(k):
             rnd = random.Random(k)

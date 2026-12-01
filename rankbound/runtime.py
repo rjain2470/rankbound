@@ -10,7 +10,7 @@ import contextlib, contextvars, ctypes, ctypes.util, fcntl, hashlib, json, loggi
 
 from . import machine
 from .core import Damaged, Locked, RankboundError, Stopped, TimeLimit, digest
-from .messages import HYP, METHODS, clock, core_hours, conductor_text, count, duration, rank_text, shown, text, torsion_text
+from .messages import HYP, METHODS, clock, core_hours, conductor_text, count, duration, result_words, text, torsion_text
 
 LOG = logging.getLogger('rankbound')                 # what the user sees
 DETAIL = logging.getLogger('rankbound.detail')       # the work folder's run.log only
@@ -35,11 +35,6 @@ def say_lower(r, proved):
 
 def say_bound(S, method, grh):
     say('bound', S=S, method=METHODS[method], hyp=HYP[grh])
-
-
-def detail(msg, *args):
-    """Log a line to run.log only."""
-    DETAIL.info(msg, *args)
 
 
 # ---------- the budget
@@ -79,14 +74,8 @@ class Budget:
 
     def check(self):
         """Raise the budget's exception if its end has passed."""
-        if self.end is not None and time.monotonic() >= self.end:
+        if self.expired():
             raise self.error()
-
-    def limit(self, seconds):
-        """Return seconds cut to what is left (at least 1), as a program's time limit; raise if the end passed."""
-        self.check()
-        left = self.left()
-        return seconds if left is None else max(1.0, left if seconds is None else min(seconds, left))
 
     def error(self):
         """Return the exception of the outermost budget whose own end has passed."""
@@ -255,22 +244,55 @@ def write_bytes(path, data):
         f.write(data)
 
 
+def _umask():
+    """Return the process's umask, read without changing it where the system shows it."""
+    with contextlib.suppress(OSError, ValueError, IndexError):
+        with open('/proc/self/status') as f:
+            for line in f:
+                if line.startswith('Umask:'):
+                    return int(line.split()[1], 8)
+    m = os.umask(0o022)
+    os.umask(m)
+    return m
+
+
+FILE_MODE = 0o666 & ~_umask()       # what open() gives a new file; mkstemp's are 0600
+
+
+def file_mode(fd):
+    with contextlib.suppress(OSError):
+        os.fchmod(fd, FILE_MODE)
+
+
 @contextlib.contextmanager
-def atomic_file(path):
-    """Yield a temporary file that is fsynced and renamed onto path at the end, or removed on error."""
+def atomic_path(path, durable=True):
+    """Yield a fresh temporary path beside path, renamed onto path at the end (fsynced if durable), or removed on error."""
     d = os.path.dirname(os.path.abspath(path))
     fd, tmp = tempfile.mkstemp(prefix='.' + os.path.basename(path) + '.', suffix='.tmp', dir=d)
     try:
-        with os.fdopen(fd, 'wb') as f:
-            yield f
-            f.flush()
-            os.fsync(f.fileno())
+        file_mode(fd)
+        os.close(fd)
+        yield tmp
+        if durable:
+            fd = os.open(tmp, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
             os.remove(tmp)
         raise
-    sync_dir(d)
+    if durable:
+        sync_dir(d)
+
+
+@contextlib.contextmanager
+def atomic_file(path):
+    """Yield a binary file that is fsynced and renamed onto path at the end, or removed on error."""
+    with atomic_path(path) as tmp, open(tmp, 'wb') as f:
+        yield f
 
 
 def read_json(path, *default):
@@ -312,15 +334,18 @@ def lock_fd(path, shared=False, wait=0.0, busy=None):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     end = time.monotonic() + wait
-    while True:
-        try:
-            fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
-            return fd
-        except BlockingIOError:
-            if time.monotonic() >= end:
-                os.close(fd)
-                raise Locked(busy or 'Another rankbound process holds %s.' % path)
-            time.sleep(0.05 if wait <= 5 else 0.25)
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise Locked(busy or 'Another rankbound process holds %s.' % path)
+                time.sleep(0.05 if wait <= 5 else 0.25)
+    except BaseException:               # a timeout, or an interrupt while waiting
+        os.close(fd)
+        raise
 
 
 @contextlib.contextmanager
@@ -342,6 +367,13 @@ class Mismatch(RankboundError):
 
 
 RESULT_ONLY = ('lower',)     # the parts of a request's identity that bind only its result
+
+
+def long_curve(key):
+    """Return the request key with a curve [a4, a6] as [0, 0, 0, a4, a6], as from_list now keeps it."""
+    if isinstance(key, dict) and isinstance(key.get('curve'), list) and len(key['curve']) == 2:
+        return dict(key, curve=['0', '0', '0'] + key['curve'])
+    return key
 
 
 def same_work(old, new):
@@ -413,6 +445,11 @@ class RunStore:
             old = d.get('key')
             if old is None:
                 return self._write(dict(init, key=key))
+            if long_curve(old) != old:          # the same request: take the new form, keeping the result
+                if d.get('result_key') == old:
+                    d['result_key'] = long_curve(old)
+                d['key'] = old = long_curve(old)
+                d = self._write(d)
             if old != key:
                 if not same_work(old, key):
                     raise mismatch(old, key)
@@ -482,9 +519,10 @@ class RunStore:
             return sp
 
     def set_budget(self, estimate, given=None):
-        """Set and return the request's core-hour budget: given, else BUDGET_FACTOR times the estimate.
+        """Set and return the request's core-hour budget: given, else BUDGET_FACTOR times the estimate, at least
+        BUDGET_FLOOR (an estimate of 0 included).
 
-        A resume only raises it to a larger given one. None means no cap.
+        A resume only raises it to a larger given one. None means no cap: no estimate (the descent) and none given.
         """
         with self.meta():
             d = self.info()
@@ -492,14 +530,74 @@ class RunStore:
             new = old
             if given is not None and (old is None or given > old):
                 new = float(given)
+                d['budget_given'] = True
             elif given is not None and given < old:
                 say('budget_kept', budget=core_hours(old), given=core_hours(given))
-            elif old is None and estimate:
-                new = round(max(BUDGET_FACTOR * float(estimate), BUDGET_FLOOR), 6)
+            elif old is None and estimate is not None:
+                new = self.default_budget(estimate)
+                d.update(budget_given=False, budget_start=new)
             if new != old:
                 d['budget_core_hours'] = new
                 self._write(d)
             return new
+
+    def new_estimate(self, estimate, **parts):
+        """Record a new estimate (and parts), keeping the first as estimate_first; return the budget.
+
+        A default budget is raised to BUDGET_FACTOR times the new estimate, never lowered; a given one is kept.
+        """
+        with self.meta():
+            d = self.info()
+            old = d.get('budget_core_hours')
+            if old is not None:
+                d['budget_given'] = not budget_default(d)      # decided on the old estimate, before it changes
+            first = d.get('estimate_first', d.get('estimate'))
+            d.update(parts, estimate=estimate, estimate_first=estimate if first is None else first)
+            if old is not None and not d['budget_given']:
+                start = self.default_budget(estimate)
+                d.update(budget_core_hours=max(old, start), budget_start=max(d.get('budget_start') or 0, start))
+            self._write(d)
+        return self.budget_now(d.get('budget_core_hours'))
+
+    def raise_budget(self, core_hours):
+        """Raise a default budget to core_hours, at most BUDGET_MAX times its start; return the budget.
+
+        A given budget is never changed.
+        """
+        with self.meta():
+            d = self.info()
+            old = d.get('budget_core_hours')
+            if old is None or not budget_default(d):
+                return old
+            start = d.get('budget_start') or (old if d.get('estimate') is None else self.default_budget(d['estimate']))
+            new = round(max(old, min(core_hours, BUDGET_MAX * start)), 6)
+            if new > old or 'budget_given' not in d:
+                d.update(budget_core_hours=new, budget_given=False, budget_start=start)
+                self._write(d)
+        return self.budget_now(new)
+
+    @staticmethod
+    def default_budget(estimate):
+        """Return the default budget for an estimate."""
+        return round(max(BUDGET_FACTOR * float(estimate), BUDGET_FLOOR), 6)
+
+    def budget_now(self, budget):
+        """Give this process's Meter in the folder the budget at once, not at its next write."""
+        m = _METERS.get(self.dir)
+        if m is not None:
+            m.budget = budget
+        return budget
+
+
+def budget_default(d):
+    """Return whether run.json d's budget is the default one, which a run may raise.
+
+    A folder from before budget_given has the default if it is BUDGET_FACTOR times its estimate (at least the floor).
+    """
+    if 'budget_given' in d:
+        return not d['budget_given']
+    b, e = d.get('budget_core_hours'), d.get('estimate')
+    return b is not None and e is not None and b == RunStore.default_budget(e)
 
 
 # ---------- the work folder of every route: run.json
@@ -537,9 +635,7 @@ class Folder:
         """Return the result of a finished run, reported again, or None."""
         res = self.stored()
         if res:
-            say('done_before', rank=rank_text(res['rank_bound'], res['rank_lower_bound'], res['r_proved']),
-                hyp='assuming the GRH' if res.get('GRH') else 'unconditionally', path=shown(res['witness']),
-                checked=' (checked)' if res['checked'] else '')
+            say('done_before', **result_words(res))
             return dict(res, earlier=True)
         return None
 
@@ -563,11 +659,7 @@ class Folder:
 
 BUDGET_FACTOR = 3.0     # the default request budget, times the estimate
 BUDGET_FLOOR = 1.0      # the least default budget, in core-hours
-
-
-def final_stop(workdir, outcome, reason):
-    """Return core.Stopped for a final stop without a bound to certify."""
-    return Stopped(workdir, outcome=outcome, reason=reason)
+BUDGET_MAX = 10.0       # a default budget raised after checks is at most this times its start
 
 
 class Meter:
@@ -610,6 +702,11 @@ class Meter:
     def tick(self):
         if time.monotonic() - self.saved >= self.EVERY:
             self.flush()
+
+    def raise_budget(self, core_hours):
+        """Raise a default request budget to core_hours (RunStore.raise_budget)."""
+        self.budget = self.store.raise_budget(core_hours)
+        return self.budget
 
     def over(self):
         """Return whether the request budget is spent."""
@@ -675,6 +772,7 @@ class Transaction:
             raise ValueError('An artifact file is a plain name: %r.' % fname)
         if fname not in self.files:
             fd, tmp = tempfile.mkstemp(prefix='.%s.' % fname, suffix='.part', dir=self.folder)
+            file_mode(fd)
             os.close(fd)
             self.files[fname] = tmp
         return self.files[fname]
@@ -755,7 +853,8 @@ def inspect(folder, name, schema=None, fingerprint=None, digests=True):
                 return 'damaged', m
     except (OSError, KeyError, TypeError, AttributeError):
         return 'damaged', m
-    if schema is not None and m.get('schema') != schema or fingerprint is not None and m.get('fingerprint') != fingerprint:
+    fps = fingerprint if isinstance(fingerprint, tuple) else (fingerprint,)      # a tuple: any of them
+    if schema is not None and m.get('schema') != schema or fingerprint is not None and m.get('fingerprint') not in fps:
         return 'stale', m
     return 'valid', m
 
@@ -767,7 +866,7 @@ def load(folder, name, schema=None, fingerprint=None, digests=True):
         mp = manifest_path(folder, name)
         with contextlib.suppress(OSError):
             os.replace(mp, mp + '.damaged')
-        detail('artifact %s in %s is damaged: rebuilt', name, folder)
+        DETAIL.info('artifact %s in %s is damaged: rebuilt', name, folder)
     return m if state == 'valid' else None
 
 
@@ -859,21 +958,24 @@ def start(cmd, **kw):
     return p
 
 
+def signal_group(p, sig):
+    """Signal p's process group, skipping a process that has exited (macOS gives EPERM until it is reaped)."""
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(p.pid, sig)
+
+
 def terminate(p, grace=5.0):
     """Stop p and its group with SIGTERM, then SIGKILL after grace seconds, and reap it."""
     try:
         if p.poll() is None:
             for sig, t in ((signal.SIGTERM, grace), (signal.SIGKILL, None)):
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(p.pid, sig)
+                signal_group(p, sig)
                 try:
                     p.wait(t)
                     break
                 except subprocess.TimeoutExpired:
                     continue
-        else:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(p.pid, signal.SIGKILL)       # the group's leftovers
+        signal_group(p, signal.SIGKILL)           # the group's leftovers, also after the leader's own exit
     finally:
         with _CHILD_LOCK:
             _CHILDREN.discard(p)

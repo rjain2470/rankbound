@@ -14,6 +14,7 @@ from .witness import statement
 LOG = DETAIL.info
 HERE = os.path.dirname(os.path.abspath(__file__))
 SECONDS = 60                    # the least time limit of the Cassels-Tate step (see after_selmer)
+FAILED = (RuntimeError, ValueError, ArithmeticError)    # a pairing step that failed: the bound without it stands
 
 
 def strs(v):
@@ -116,7 +117,7 @@ def add(wit, seconds=SECONDS, log=LOG):
     except (TimeLimit, A.TimeUp):
         say('ct_time', seconds=round(seconds), S=c['S'])
         return wit
-    except (RuntimeError, ValueError) as e:     # the search failed (CTSKIP in tower.gp); the bound without it stands
+    except FAILED as e:                         # the search failed (CTSKIP in tower.gp); the bound without it stands
         say('ct_fail', S=c['S'], reason=(str(e).strip().splitlines() or [type(e).__name__])[-1][:300])
         return wit
     finally:
@@ -235,9 +236,7 @@ def sqrtL(x, F):
     import itertools
     d = abs(fld.disc((F[3], F[2], F[1], F[0])))
     x = tuple(Fr(c) for c in x)
-    D = 1
-    for c in x:
-        D = D * c.denominator // math.gcd(D, c.denominator)
+    D = _den(x)
     y = tuple(c * D * D * d * d for c in x)              # w = D d sqrt(x) has integral coordinates
     size = max(len(str(abs(c.numerator))) for c in y) + len(str(d)) + 40
     with localcontext() as ctx:
@@ -268,8 +267,8 @@ def sqrtL(x, F):
 def _csqrt(v):
     re, im = v
     r = (re * re + im * im).sqrt()
-    a = ((r + re) / 2).sqrt()
-    b = ((r - re) / 2).sqrt()
+    a = max(Decimal(0), (r + re) / 2).sqrt()       # r may round below |re|
+    b = max(Decimal(0), (r - re) / 2).sqrt()
     return (a, b if im >= 0 else -b)
 
 
@@ -336,13 +335,10 @@ def _step(g, p, depth):
     if all(x % (p * p) == 0 for x in g):
         return [x // (p * p) for x in g]
     moves = []
-    rs = list(range(p)) if all(x % p == 0 for x in g) else A.roots_mod(g[::-1], p)    # g(r, 1) = 0 mod p,
-    for r in rs + ([None] if g[0] % p == 0 else []):                                    # or g(1, 0)
+    g1 = [x // p for x in g] if all(x % p == 0 for x in g) else g       # content p: only g/p's roots can move
+    for r in A.roots_mod(g1[::-1], p) + ([None] if g1[0] % p == 0 else []):        # g1(r, 1) = 0 mod p, or g1(1, 0)
         h = qsub(g, [[p, r], [0, 1]] if r is not None else [[1, 0], [0, p]])
-        c = 0
-        for x in h:
-            c = math.gcd(c, x)
-        v = A.val(c, p)
+        v = A.val(math.gcd(*h), p)
         if v >= 4:
             return [x // p ** 4 for x in h]
         if v >= 2:
@@ -470,10 +466,7 @@ def classq(xi, I, J, F, fa):
     G = [[[mul(F, xi, pw[k + l])[c] for l in range(3)] for k in range(3)] for c in range(3)]
     if fa is None:
         d = A.det3([[x * 1 for x in r] for r in G[2]])
-        den = 1
-        for r in G[2]:
-            for x in r:
-                den = den * Fr(x).denominator // math.gcd(den, Fr(x).denominator)
+        den = _den(x for r in G[2] for x in r)
         P0 = [p for p, _ in A.factor(abs(int(d * den ** 3)))] if d else []
         sol = A.solve(G[2], P0)
     else:
@@ -524,10 +517,7 @@ def qreal(g, gam):
 
 
 def _den(g):
-    D = 1
-    for c in g:
-        D = D * Fr(c).denominator // math.gcd(D, Fr(c).denominator)
-    return D
+    return math.lcm(*(Fr(c).denominator for c in g))
 
 
 def qpoint(g, p, gam=None):
@@ -535,27 +525,18 @@ def qpoint(g, p, gam=None):
     if p == 0:
         return qreal(g, gam)
     D = _den(g)
-    gi = [int(Fr(c) * D * D) for c in g]
-    w = A.wit(gi[::-1], p)
-    if w is not None:
-        s, t = w, 1
-    else:
-        w = A.wit([c * p ** i for i, c in enumerate(gi)], p)
-        if w is None:
-            raise RuntimeError('tdqpoint: the quartic is not soluble at %d' % p)
-        s, t = 1, p * w
-    K = A.val(q4(gi, s, t), p) + 4
-    for j in range(201):
-        s1, t1 = (s + j * p ** K, t) if t == 1 else (s, t + j * p ** K)
-        if issq(q4(g, s1, t1), p) and (gam is None or q2(gam, s1, t1)):
-            return [s1, t1]
-    raise RuntimeError('tdqpoint: no point with gamma1 != 0 at %d' % p)
+    return A.local_point([int(Fr(c) * D * D) for c in g], p,
+                         lambda s, t: issq(q4(g, s, t), p) and (gam is None or q2(gam, s, t)),
+                         'tdqpoint: the quartic is not soluble at %d' % p,
+                         'tdqpoint: no point with gamma1 != 0 at %d' % p)
 
 
 def ctpair(g1, g2, g3, m, I, F, S, X, Pts):
     """Return the pairing <[g1], [g2]> as 0 or 1 (tdctpair)."""
-    gam = gamma(g1, g2, g3, m, I, F)
     W = A.isog_places(S) + list(X)
+    if len(Pts) != len(W):
+        raise RuntimeError('tdctpair: %d local points for %d places' % (len(Pts), len(W)))
+    gam = gamma(g1, g2, g3, m, I, F)
     e = 0
     for (s, t), p in zip(Pts, W):
         gv = q2(gam, s, t)
@@ -643,23 +624,14 @@ def ctq(mm, S, Q, fake, left=None):
 
 def _content(v):
     v = [Fr(x) for x in v]
-    n = 0
-    for x in v:
-        n = math.gcd(n, x.numerator)
-    l = 1
-    for x in v:
-        l = l * x.denominator // math.gcd(l, x.denominator)
-    return Fr(n, l)
+    return Fr(math.gcd(*(x.numerator for x in v)), _den(v))
 
 
 # ---------- the Cassels-Tate step: the pairing on the 2-descent's elements (ctp.gp's ctprove)
 
 def _scale(rows, den):
     """Return the fractional ideal (1/den) L(rows), rows an HNF, in lowest terms."""
-    g = den
-    for r in rows:
-        for x in r:
-            g = math.gcd(g, x)
+    g = math.gcd(den, *(x for r in rows for x in r))
     return [[x // g for x in r] for r in rows], den // g
 
 
@@ -933,10 +905,8 @@ def complement(f, th, X, Ech, CQ):
                 rows.append(sol)
     if not rows:
         return list(range(d)), 0, 0
-    rk = A.rank2(rows)
-    basis = []                                  # independent columns of the points' rows
-    J = [c for c in range(d) if A.insert(basis, sum(rows[i][c] << i for i in range(len(rows))))]
-    return [i for i in range(d) if i not in J], len(rows), rk
+    J = A.independent(A.pack([r[c] for r in rows]) for c in range(d))     # independent columns: as many as the rank
+    return [i for i in range(d) if i not in J], len(rows), len(J)
 
 
 def ctprove(mm, P, f, th, R, Hs, SelJ, Ech, CQ, X):
@@ -993,8 +963,7 @@ def ctprove(mm, P, f, th, R, Hs, SelJ, Ech, CQ, X):
     out.update(pairs_ms=int(1000 * (time.time() - t0)), rank=int(R2), section=None)
     if not R2:
         return out
-    basis = []
-    Wi = [i for i, row in enumerate(M) if A.insert(basis, sum(b << t for t, b in enumerate(row)))]
+    Wi = A.independent(map(A.pack, M))
     pos = {w + 1: n + 1 for n, w in enumerate(Wi)}
     QW, LW = [res[0][i] for i in Wi], [res[1][i] for i in Wi]
     PW = [[pos[pr[0]], pos[pr[1]]] + pr[2:] for pr in res[2] if pr[0] in pos and pr[1] in pos]

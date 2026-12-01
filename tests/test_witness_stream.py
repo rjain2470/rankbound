@@ -34,7 +34,7 @@ def old_bytes(text, gz):
 
 def big(n):
     """571a1's witness with its relations repeated n times (a serialization stress control)."""
-    c = witness.read(os.path.join(HERE, 'data', '571a1.witness.json'))
+    c = witness.read(os.path.join(HERE, 'data', '571a1_w6.witness.json'))
     c['relations'] = c['relations'] * n
     return c
 
@@ -42,7 +42,7 @@ def big(n):
 class TestStream(unittest.TestCase):
     def test_bytes(self):
         """The streamed file has the bytes of the joined text (plain and gzipped; small, and past CHUNK)."""
-        for c in (witness.read(os.path.join(HERE, 'data', '571a1.witness.json')), big(4000)):
+        for c in (witness.read(os.path.join(HERE, 'data', '571a1_w6.witness.json')), big(4000)):
             enc = witness.encode({k: v for k, v in c.items() if not k.startswith('_')})
             ref = joined(enc)
             self.assertEqual(''.join(witness.selmer_text(enc)), ref)

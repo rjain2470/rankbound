@@ -380,7 +380,7 @@ class TestGpInput(unittest.TestCase):
     def test_curve_list(self):
         self.assertEqual(self.load()[0].ainvs, self.GOOD['ainvs'])
         self.assertEqual(self.load(ainvs=[0, -1, 1, -929, -10595])[0].ainvs, self.GOOD['ainvs'])    # JSON integers
-        self.assertEqual(self.load(ainvs=[-929, -10595])[0].ainvs, ['-929', '-10595'])
+        self.assertEqual(self.load(ainvs=[-929, -10595])[0].ainvs, ['0', '0', '0', '-929', '-10595'])     # as from_ainvs
         proof = {'points': [['-3/4', '7']], 'primes': [5]}
         self.assertEqual(self.load(r=1, proof=proof)[0].proof, dict(proof, ainvs=self.GOOD['ainvs']))   # its model
         self.assertEqual(self.load(r=1, proof=dict(proof, ainvs=[0, 0, 1, -1, 0]))[0].proof['ainvs'], [0, 0, 1, -1, 0])
@@ -467,10 +467,13 @@ class TestGiven(unittest.TestCase):
                 self.assertEqual(relations.relation_input(p), a)
             p = os.path.join(d, 'x.cert.json')         # a witness: its relations, without the free ones
             with open(p, 'w') as f:
-                json.dump({'format': vsel.FORMAT3, 'relations': ['f:7', '3,-2', '1,1:2,b']}, f)
+                json.dump({'format': vsel.FORMAT, 'relations': ['f:7', '3,-2', '1,1:2,b']}, f)
             self.assertEqual(relations.relation_input(p)[:2], a[:2])
             self.assertEqual(relations.relation_input(p).source, p)       # a witness's: compared with the run's
-            for c in ({'format': vsel.FORMAT3}, {'format': vsel.FORMAT3, 'relations': {}}, [1], {'format': 'x'}):
+            with open(p, 'w') as f:             # a file the checker rejects still gives its relations
+                json.dump({'format': 'rankbound-selmer-certificate-3', 'relations': ['f:7', '3,-2', '1,1:2,b']}, f)
+            self.assertEqual(relations.relation_input(p)[:2], a[:2])
+            for c in ({'format': vsel.FORMAT}, {'format': vsel.FORMAT, 'relations': {}}, [1], {'format': 'x'}):
                 with open(p, 'w') as f:          # not a witness with relations
                     json.dump(c, f)
                 self.assertRaisesRegex(ValueError, 'x.cert.json is not a witness with relations.$',
@@ -810,18 +813,20 @@ class TestOutsider(unittest.TestCase):
             self.assertEqual((code, out, err), (2, '', '%s is not valid JSON at line 1, column 2.\n' % bad))
 
     def test_commands(self):
-        """`rankbound --version` prints the version (pyproject.toml's) on stdout; an unknown command is refused naming
-        all three commands."""
+        """`rankbound --version` prints the version (pyproject.toml's, and CITATION.cff's) on stdout; an unknown command
+        is refused naming every command."""
         r = subprocess.run([sys.executable, '-m', 'rankbound', '--version'], cwd=ROOT, capture_output=True, text=True,
                            timeout=60)
         with open(os.path.join(ROOT, 'pyproject.toml')) as f:
             version = re.search(r'(?m)^version = "([^"]+)"$', f.read())[1]
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, 'rankbound %s\n' % version, ''))
         self.assertEqual(rb.__version__, version)
+        with open(os.path.join(ROOT, 'CITATION.cff')) as f:
+            self.assertEqual(re.search(r'(?m)^version: (\S+)$', f.read())[1], version)
         r = subprocess.run([sys.executable, '-m', 'rankbound', 'nosuch'], cwd=ROOT, capture_output=True, text=True,
                            timeout=60)
         self.assertEqual((r.returncode, r.stdout), (2, ''))
-        self.assertRegex(r.stderr, r"invalid choice: '?nosuch'? \(choose from '?bound'?, '?status'?, '?check'?, '?unpack'?\)")
+        self.assertRegex(r.stderr, r"invalid choice: '?nosuch'? \(choose from '?bound'?, '?status'?, '?check'?, '?unpack'?, '?fetch'?\)")
 
 
 class TestKnown(unittest.TestCase):
@@ -839,7 +844,7 @@ class TestKnown(unittest.TestCase):
         return path
 
     def row(self, name, S, eq, mm=None, file=True, r='0'):
-        return [name, '', name + '.cert.json' if file else '', r, S, eq, 'ab' * 32, 'checked', mm or self.I0]
+        return [name, '', name + '.witness.json.gz' if file else '', r, S, eq, 'ab' * 32, 'checked', mm or self.I0]
 
     def use(self, path):
         from rankbound import curve as cv
@@ -910,16 +915,16 @@ class TestKnown(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(run, 'curve0', 'field.json')))
 
     def test_api(self):
-        """rankbound(): known (checked None, the witness's name), from any model; compute=True, relations or points
+        """rankbound(): known (checked None, no local witness, the record's file name), from any model; compute=True, relations or points
         compute."""
         from rankbound import Stopped, rankbound
         from helpers import ICARM0_RELS
         with tempfile.TemporaryDirectory() as d:
             self.use(self.index(d, [self.row('icarm0', '0', 'yes')]))
             res = rankbound(self.SHORT, workdir=os.path.join(d, 'w'))
-            self.assertEqual((res.known, res.name, res.rank_bound, res.G, res.checked, res.witness,
+            self.assertEqual((res.known, res.name, res.rank_bound, res.G, res.checked, res.witness, res.record_file,
                               res.proved_equal, res.r_proved, res.minimal_model),
-                             (True, 'icarm0', 0, None, None, 'icarm0.cert.json', True, True, self.I0.split(',')))
+                             (True, 'icarm0', 0, None, None, None, 'icarm0.witness.json.gz', True, True, self.I0.split(',')))
             self.assertFalse(os.path.exists(os.path.join(d, 'w')))
             with self.assertLogs('rankbound', 'INFO'):
                 self.assertRaises(Stopped, rankbound, self.SHORT, compute=True, workdir=os.path.join(d, 'w3'), max_hours=0)

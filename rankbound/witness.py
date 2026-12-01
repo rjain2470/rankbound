@@ -1,19 +1,18 @@
 """Witness files: their formats, statements and packed lists, and the atomic write.
 
 The prover builds a witness as a dict (selmer.witness_of, descent.witness, ctp.add); this is the only place it
-becomes bytes.  The 2-isogeny descent's witness is plain JSON.  A 2-Selmer witness is written in format 5 (packed
-lists; format 6 is format 5 with the norm-kernel claims), or in format 4, unpacked, when format 5 cannot keep the
-lists' meaning.  Files are written atomically, gzipped when the path ends in .gz.  read() is the prover's inverse;
-the checker has its own reader.
+becomes bytes.  The 2-isogeny descent's witness is plain JSON.  A 2-Selmer witness is written with its long lists
+packed (SELMER_NORM_KERNEL, with the norm-kernel claims), or unpacked (SELMER_UNPACKED) when the packing cannot keep
+the lists' meaning or the witness has other claims.  Files are written atomically, gzipped when the path ends in .gz.
+read() is the prover's inverse; the checker has its own reader.
 """
-import contextlib, gzip, json
+import gzip, json
 from typing import Any, Dict, Optional, Tuple
 from . import runtime
-from .core import FORMAT2, FORMAT4, FORMAT5 as FORMAT, RankboundError, parity_bound, parity_floor
+from .core import SELMER_UNPACKED, TWO_ISOGENY, RankboundError, parity_bound, parity_floor
 from .messages import text
 
-FORMATS4 = (FORMAT4, 'rankbound-selmer-certificate-4')     # format 4's labels, as the checker reads them
-FORMAT6 = 'rankbound-selmer-witness-6'          # format 5 with the norm-kernel claims
+SELMER_NORM_KERNEL = 'rankbound-selmer-witness-6'       # packed, with the norm-kernel claims: what the prover writes
 LINES = ('relations', 'elements')                   # one item per line
 FLAT = ('ops', 'pivots', 'ops_s', 'pivots_s')       # 64 numbers per line
 
@@ -35,17 +34,12 @@ def isogeny_statement(B: int, w: int, r: Optional[int], source: Optional[str] = 
 
 
 def statement(S, hyp, r, source=None):
-    """Return the statement of a format-4 witness."""
-    s = ('Assuming the GRH, we have that' if hyp == 'GRH' else 'We have that') + ' rank E(Q) <= %d.' % S
-    if r is not None and S == r and r > 0:
-        s += ' As E(Q) has %d independent rational point%s%s, we therefore have rank E(Q) = %d.' % (
-            r, 's' if r > 1 else '', ' (%s; not proved in this witness)' % source if source else '', r)
-    elif r is not None and S < r:
-        s += ' CONTRADICTION: rank E(Q) >= %d.' % r
-    return s
+    """Return the statement of a 2-Selmer witness."""
+    return ('Assuming the GRH, we have that' if hyp == 'GRH' else 'We have that') + ' rank E(Q) <= %d.' % S + \
+        with_r(S, r, source)
 
 
-# ---------- format 5's packed lists
+# ---------- the packed lists
 
 def deltas(xs):
     """Return the strictly increasing xs delta-coded: [xs[0], xs[1] - xs[0], ...]."""
@@ -65,16 +59,18 @@ def undeltas(ds):
 
 
 class Unpackable(ValueError):
-    """Raised when format 5 cannot write a witness's lists with their meaning."""
+    """Raised when the packing cannot write a witness's lists with their meaning."""
 
 
 def packable(wit):
-    """Return why format 5 cannot write the unpacked witness wit, or None if it can.
+    """Return why the packing cannot write the unpacked witness wit, or None if it can.
 
-    pivots and pivots_s are sets of rows, so sorting and deduplicating them keeps their meaning.  Format 5 writes
-    pivots_s as the rows beyond pivots, so pivots_s must contain pivots.  An element is a sum of relations, so a
-    repeated relation cannot be dropped.
+    Only SELMER_NORM_KERNEL has a packed form.  pivots and pivots_s are sets of rows, so sorting and deduplicating
+    them keeps their meaning.  The packing writes pivots_s as the rows beyond pivots, so pivots_s must contain pivots.
+    An element is a sum of relations, so a repeated relation cannot be dropped.
     """
+    if wit.get('format') != SELMER_NORM_KERNEL:
+        return 'only %s has packed lists' % SELMER_NORM_KERNEL
     if any(len(o) != 2 for o in wit['ops']) or any(len(o) != 2 for o in wit.get('ops_s') or []):
         return 'an operation is not a pair'
     if wit.get('pivots_s') is not None and not set(wit['pivots']) <= set(wit['pivots_s']):
@@ -85,17 +81,15 @@ def packable(wit):
 
 
 def encode(wit):
-    """Return the unpacked witness wit in format 5, or raise Unpackable (see packable).
+    """Return the unpacked witness wit with its lists packed, or raise Unpackable (see packable).
 
     ops are flattened; pivots, pivots_s (the rows beyond pivots) and each element are sorted and delta-coded; ops_s
-    is dropped when it equals ops.  A format-6 label is kept.
+    is dropped when it equals ops.
     """
     why = packable(wit)
     if why:
-        raise Unpackable('format 5 cannot write this witness: ' + why)
+        raise Unpackable('the packing cannot write this witness: ' + why)
     c = dict(wit)
-    if c.get('format') in FORMATS4:                 # any other label is kept
-        c['format'] = FORMAT
     pv = sorted(set(wit['pivots']))
     c['ops'] = [x for o in wit['ops'] for x in o]
     c['pivots'] = deltas(pv)
@@ -129,10 +123,10 @@ def decode(c):
 # ---------- reading and writing
 
 def read(path: str) -> Dict[str, Any]:
-    """Return the witness at path with its lists unpacked; formats other than 5 and 6 are returned as read."""
+    """Return the witness at path with its lists unpacked; a witness not packed is returned as read."""
     with gzip.open(path, 'rt') if path.endswith('.gz') else open(path) as f:
         c = json.load(f)
-    return decode(c) if c.get('format') in (FORMAT, FORMAT6) else c
+    return decode(c) if c.get('format') == SELMER_NORM_KERNEL else c
 
 
 CHUNK = 1 << 16             # characters buffered per write in atomic(), bounding its memory
@@ -143,33 +137,43 @@ def atomic(path, pieces):
 
     A path ending in .gz is gzipped deterministically (no name, mtime 0).
     """
+    with runtime.atomic_file(path) as f:
+        (gzip_to if path.endswith('.gz') else put)(f, pieces)
+
+
+def gzip_to(f, pieces):
+    """Write pieces (a str or an iterable of str) to the binary file f as one gzip member, the bytes of atomic's .gz."""
+    with gzip.GzipFile(filename='', mode='wb', fileobj=f, mtime=0, compresslevel=6) as g:
+        put(g, pieces)
+
+
+def put(g, pieces):
     if isinstance(pieces, str):
         pieces = (pieces,)
-    with runtime.atomic_file(path) as f, (gzip.GzipFile(filename='', mode='wb', fileobj=f, mtime=0, compresslevel=6)
-                                          if path.endswith('.gz') else contextlib.nullcontext(f)) as g:
-        buf, n = [], 0
-        for x in pieces:
-            buf.append(x)
-            n += len(x)
-            if n >= CHUNK:
-                g.write(''.join(buf).encode())
-                buf, n = [], 0
-        g.write(''.join(buf).encode())
+    buf, n = [], 0
+    for x in pieces:
+        buf.append(x)
+        n += len(x)
+        if n >= CHUNK:
+            g.write(''.join(buf).encode())
+            buf, n = [], 0
+    g.write(''.join(buf).encode())
 
 
-def write(wit: Dict[str, Any], path: str) -> None:
-    """Write the witness wit to path in its format."""
-    if wit.get('format') == FORMAT2:
+def write(wit: Dict[str, Any], path: str) -> Dict[str, Any]:
+    """Write the witness wit to path in its format; return the witness written, whose claims may be another's."""
+    if wit.get('format') == TWO_ISOGENY:
         atomic(path, json.dumps(wit, indent=1) + '\n')
-    else:
-        write_selmer(wit, path)
+        return wit
+    return write_selmer(wit, path)
 
 
 def write_selmer(wit, path):
-    """Write the unpacked 2-Selmer witness wit to path in format 5 (or 6), else in format 4.
+    """Write the unpacked 2-Selmer witness wit to path packed (SELMER_NORM_KERNEL), else unpacked (SELMER_UNPACKED);
+    return the witness written.
 
-    Keys starting with '_' are private to the prover and left out.  A format-6 witness that cannot be packed is
-    converted with as_format4.
+    Keys starting with '_' are private to the prover and left out.  A SELMER_NORM_KERNEL witness that cannot be
+    packed is converted with without_norm_kernel, so its bound may be weaker.
     """
     rl, S = wit.get('rank_lower_bound') or {}, wit['claims'].get('S_ctp', wit['claims']['S'])
     if rl.get('r') is not None and S < rl['r']:
@@ -178,11 +182,12 @@ def write_selmer(wit, path):
     try:
         c = encode(c)
     except Unpackable:
-        if c.get('format') == FORMAT6:
-            c = as_format4(c)
-        elif c.get('format') not in FORMATS4:
-            c['format'] = FORMAT4
+        if c.get('format') == SELMER_NORM_KERNEL:
+            c = without_norm_kernel(c)
+        else:
+            c['format'] = SELMER_UNPACKED
     atomic(path, selmer_text(c))
+    return c
 
 
 def selmer_text(c):
@@ -203,8 +208,8 @@ def selmer_text(c):
     yield '\n}\n'
 
 
-def as_format4(wit):
-    """Return the unpacked format-6 witness wit as format 4, whose bound may be weaker.
+def without_norm_kernel(wit):
+    """Return the unpacked SELMER_NORM_KERNEL witness wit as SELMER_UNPACKED, whose bound may be weaker.
 
     The norm-kernel claims are dropped, S = min(dim(Sel_2 cap V) + U - v (parity_floor when v < U), S_bk),
     S_ctp = S minus the pairing's rank, and the statement is rewritten.
@@ -220,5 +225,5 @@ def as_format4(wit):
     c['claims'] = cl
     c['statement'] = statement(cl.get('S_ctp', S), c['hypothesis'], rl.get('r'),
                                None if 'points' in rl else rl.get('source'))
-    c['format'] = FORMAT4
+    c['format'] = SELMER_UNPACKED
     return c

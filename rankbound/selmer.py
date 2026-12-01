@@ -8,15 +8,16 @@ import bisect, concurrent.futures, datetime, itertools, json, math, multiprocess
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from . import ctp, curve as cv, field as fld, linalg, sieve
-from .core import FactorisationNeeded, ProofData, RankboundError, Stopped, TimeLimit, parity_bound, parity_floor
+from .core import ProofData, RankboundError, Stopped, TimeLimit, parity_bound, parity_floor, \
+    torsion_list
 from . import arith as A
+from .arith import echelon, rank, reduce_mod
 from .messages import about, big, core_hours, duration, plural, text
 from . import runtime
 from .runtime import DETAIL, Folder, read_json, say, say_curve, say_lower
-from .witness import FORMAT6, statement
+from .witness import SELMER_NORM_KERNEL, statement
 
 LOG = DETAIL.info
-METHOD = '2-Selmer group'
 
 
 # ---------- time: the current budget, polled by the loops (arith.tick)
@@ -30,7 +31,6 @@ def run_py(fn, *args, seconds=3600):
         runtime.raise_if_stopped()
         raise TimeLimit(str(e), seconds)
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 PI40 = Fraction(31415926535897932384626433832795028841971, 10 ** 40)    # pi truncated to 40 digits (check/check.gp)
 MINK_AUTO = 3 * 10 ** 6         # the Minkowski bound SPLIT reaches in about MINK_SECONDS on one core
 MINK_SECONDS = 600
@@ -85,49 +85,12 @@ def minkowski(dK, r2):
 
 # ---------- F_2 linear algebra: f2elim for the relation matrices, Python ints (bit i: coordinate i) for small ones
 
-def rank(rows):
-    return len(echelon(rows))
-
-
 def xor(vals, idx):
     """Return the XOR of vals[i] over the indices i in idx."""
     s = 0
     for i in idx:
         s ^= vals[i]
     return s
-
-
-def reduce_mod(x, basis):
-    """Return x reduced modulo the echelon basis {leading bit: vector}, zero exactly on the span."""
-    for h in sorted(basis, reverse=True):
-        if (x >> h) & 1:
-            x ^= basis[h]
-    return x
-
-
-def echelon(vecs):
-    piv = {}
-    for v in vecs:
-        x = reduce_mod(v, piv)
-        if x:
-            piv[x.bit_length() - 1] = x
-    return piv
-
-
-def kernel(vecs):
-    """Return a basis of the combinations (ints, bit i for vecs[i]) whose XOR of vecs is 0."""
-    piv, out = {}, []
-    for i, v in enumerate(vecs):
-        x, c = v, 1 << i
-        for h in sorted(piv, reverse=True):
-            if (x >> h) & 1:
-                x ^= piv[h][0]
-                c ^= piv[h][1]
-        if x:
-            piv[x.bit_length() - 1] = (x, c)
-        else:
-            out.append(c)
-    return out
 
 
 def small_pivots(state, ops, piv, nsmall):
@@ -208,10 +171,10 @@ def head(F, P, S):
     return sel_head([int(a) for a in F['minimal_model']], F['poly'], [int(p) for p in P], S)[0]
 
 
-def base(F, P, S, qmin, nq, pmin, lim, seconds=3600):
-    """Return selmer.gp's m1sieve as a record."""
+def base(F, P, S, qmin, nq, pmin, lim, seconds=3600, skip=()):
+    """Return selmer.gp's m1sieve as a record; the character primes are above qmin and not in skip."""
     return run_py(sel_sieve, [int(a) for a in F['minimal_model']], F['poly'], [int(p) for p in P], qmin,
-                  nq, pmin, lim, NSPLIT, SMAX_S, S, seconds=seconds)
+                  nq, pmin, lim, NSPLIT, SMAX_S, S, skip, seconds=seconds)
 
 
 # ---------- the characters and local classes of the relations, as selmer.gp's m1sgn, m1chi and m1cls1 define them:
@@ -333,8 +296,7 @@ class Places:
         t = self.pld[i]['t']
         if t is None:
             return self.poly
-        c0, c1, c2, c3 = self.poly       # F(t x - 1, x) = sum c_k (t x - 1)^k x^(3 - k)
-        out = [0, 0, 0, 0]
+        out = [0, 0, 0, 0]                  # F(t x - 1, x) = sum c_k (t x - 1)^k x^(3 - k)
         for k, c in enumerate(self.poly):
             for j in range(k + 1):          # (t x - 1)^k = sum_j C(k, j) t^j x^j (-1)^(k - j)
                 out[j + 3 - k] += c * math.comb(k, j) * t ** j * (-1) ** (k - j)
@@ -432,15 +394,8 @@ class Places:
 # ---------- the algebra
 
 def prime_factors(n):
-    """Return the prime factors of the small positive integer n by trial division."""
-    out, p = [], 2
-    while p * p <= n:
-        if n % p == 0:
-            out.append(p)
-            while n % p == 0:
-                n //= p
-        p += 1
-    return out + ([n] if n > 1 else [])
+    """Return the prime factors of the positive integer n."""
+    return A.prime_divisors(n) if n > 1 else []
 
 
 def is_deg1(z):
@@ -689,15 +644,7 @@ def selmer_part(d, rels, els, chars, F, S, G, dimV, k, U, jobs=1):
     if rank(ech) != v:
         raise RuntimeError('selmer: the elements are not independent by characters: a bug')
     # the characters used: columns of rank v
-    use, piv = [], {}
-    for c in range(nch):
-        col = sum(((x >> c) & 1) << i for i, x in enumerate(ech))
-        y = reduce_mod(col, piv)
-        if y:
-            piv[y.bit_length() - 1] = y
-            use.append(c)
-        if len(use) == v:
-            break
+    use = A.independent((sum(((x >> c) & 1) << i for i, x in enumerate(ech)) for c in range(nch)), v)
     if len(use) < v:
         raise RuntimeError('selmer: the characters used have rank %d < %d' % (len(use), v))
     # local conditions per place group: the classes modulo the image of the points
@@ -726,7 +673,7 @@ def selmer_part(d, rels, els, chars, F, S, G, dimV, k, U, jobs=1):
         res[i] |= reduce_mod(ech[i] & ((1 << nr) - 1), binf) << pos
     pos += nr
     dsel = v - rank(res)
-    sel = kernel(res)                   # Sel_2 cap V as combinations of the elements, for ctp.py
+    sel = A.left_kernel(res)            # Sel_2 cap V as combinations of the elements, for ctp.py
     # The norm condition N(x) square is implied by the local ones; a violation is a bug.
     nres = list(res)
     nv = {j: norm_class(rels[j][0], F['poly'], S) for j in used}
@@ -738,13 +685,11 @@ def selmer_part(d, rels, els, chars, F, S, G, dimV, k, U, jobs=1):
     vkn = v - rank(nvec)                # dim(V cap ker N)
     Sbk = parity_bound(G, F['u'], F['n'], F['w'])
     Sn = norm_bound(dsel, U, len(S), vkn, F['w'])
-    bound = min(Sn, Sbk)
     return {
         'elements': els,
         'characters': {'real': [d['real'][c] for c in use if c < nr],
                        'primes': [d['chars'][c - nr] for c in use if c >= nr]},
-        'claims': {'G': G, 'dimV': dimV, 'k': k, 'U': U, 'v': v, 'dim_sel_cap_V': dsel, 'dim_V_cap_ker_N': vkn,
-                   'S_norm': Sn, 'S_bk': Sbk, 'S': bound, 'w': F['w']},
+        'claims': claims(G, dimV, k, U, v, dsel, vkn, Sn, Sbk, F['w']),
         'pairing': {'sel': sel, 'chars': ech, 'real': d['real'], 'primes': d['chars'],
                'rels': [[j, list(rels[j][0]), list(rels[j][1])] for j in used]},     # for the Cassels-Tate step
     }
@@ -757,7 +702,7 @@ def norm_class(r, poly, S):
         n = Fraction(int(r[1]) ** 3)
     elif r[0] == 0:
         a, b = int(r[1]), int(r[2])
-        n = sum(c[i] * a ** i * b ** (3 - i) for i in range(4)) / c[3]
+        n = fld.norm(c, a, b) / c[3]
     else:
         g, dd = [int(x) for x in r[1:4]], int(r[4])
         C = [[Fraction(0), Fraction(0), -c[0] / c[3]], [Fraction(1), Fraction(0), -c[1] / c[3]],
@@ -765,9 +710,7 @@ def norm_class(r, poly, S):
         mul = lambda A, B: [[sum(A[i][t] * B[t][j] for t in range(3)) for j in range(3)] for i in range(3)]
         C2 = mul(C, C)
         M = [[g[0] * (i == j) + g[1] * C[i][j] + g[2] * C2[i][j] for j in range(3)] for i in range(3)]
-        det = (M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) +
-               M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]))
-        n = det / dd ** 3
+        n = A.det3(M) / dd ** 3
     if n == 0:
         raise RuntimeError('selmer: a relation of norm 0: a bug')
     vec = int(n < 0)
@@ -802,13 +745,18 @@ def least(r, w):
     return None if r is None else (r if w == (-1) ** r else r + 1)
 
 
+def claims(G, dimV, k, U, v, dsel, vkn, Sn, Sbk, w):
+    """Return the witness's claims; S = min(S_norm, S_bk)."""
+    return {'G': G, 'dimV': dimV, 'k': k, 'U': U, 'v': v, 'dim_sel_cap_V': dsel, 'dim_V_cap_ker_N': vkn,
+            'S_norm': Sn, 'S_bk': Sbk, 'S': min(Sn, Sbk), 'w': w}
+
+
 def no_elements(G, dimV, k, U, nS, F):
     """Return the claims and empty element data of a witness without elements (v = 0)."""
     Sbk = parity_bound(G, F['u'], F['n'], F['w'])
     Sn = norm_bound(0, U, nS, 0, F['w'])
     return {'elements': [], 'characters': {'real': [], 'primes': []}, 'pairing': None,
-            'claims': {'G': G, 'dimV': dimV, 'k': k, 'U': U, 'v': 0, 'dim_sel_cap_V': 0, 'dim_V_cap_ker_N': 0,
-                       'S_norm': Sn, 'S_bk': Sbk, 'S': min(Sn, Sbk), 'w': F['w']}}
+            'claims': claims(G, dimV, k, U, 0, 0, 0, Sn, Sbk, F['w'])}
 
 
 def norm_target(F, r):
@@ -850,30 +798,14 @@ def local_prec(x, W, p):
     return v + (3 if p == 2 else 1)
 
 
-def is_square_qp(t, p):
-    """Return whether the nonzero rational t is a square in Q_p (exact)."""
-    t = Fraction(t)
-    if t == 0:
-        return False
-    v = 0
-    while t.numerator % p == 0:
-        t /= p; v += 1
-    while t.denominator % p == 0:
-        t *= p; v -= 1
-    if v % 2:
-        return False
-    u = t.numerator * t.denominator
-    if p == 2:
-        return u % 8 == 1
-    return pow(u % p, (p - 1) // 2, p) == 1
-
-
 def prove(curve, hypothesis='GRH', cores=1, log=None, B0=None, state=None, budget=None):
-    """Return the unwritten format-6 witness of curve from SPLIT's relations.
+    """Return the unwritten 2-Selmer witness of curve from SPLIT's relations.
 
     hypothesis 'none' uses Minkowski's bound, refused if estimated above UNCOND_HOURS. With state, the triangular
     relations found so far are kept for a resume.
     """
+    if hypothesis not in ('GRH', 'none'):
+        raise ValueError("hypothesis must be 'GRH' or 'none', not %r." % (hypothesis,))
     b = budget or runtime.current()
     with runtime.scope(b):
         try:
@@ -1027,8 +959,19 @@ def sieve_relation(line):
     return [0, a, b], H, None
 
 
+def char_floor(lines):
+    """Return (qmin, skip) for the character primes of the relation lines: above qmin, the largest of their primes
+    below linalg.CHAR_TOP, and not in skip, the others; so no character divides a relation's norm."""
+    qmin, skip = 2, set()
+    for l in lines:
+        ps = sieve_relation(l)[1]
+        qmin = max([qmin] + [p for p in ps if p < linalg.CHAR_TOP])
+        skip.update(p for p in ps if p >= linalg.CHAR_TOP)
+    return qmin, skip
+
+
 def sieve_witness(state, M, res, nrows, proof, source, threads=1, log=LOG):
-    """Return the unwritten format-6 witness from the sieve's first nrows rows of M and their solve res."""
+    """Return the unwritten 2-Selmer witness from the sieve's first nrows rows of M and their solve res."""
     t0 = time.time()
     F = fld.load(state)
     S, dropped = s_primes(F)
@@ -1050,14 +993,11 @@ def sieve_witness(state, M, res, nrows, proof, source, threads=1, log=LOG):
         if norm_bound(0, dh['r1'] + dh['r2'] + dh['SK'] + k, len(S), 0, F['w']) <= lo:
             return bk_witness(F, M, res, kept, piv, need, S, dropped, proof, source, log, t0,
                               k=k, scols=[list(M.col.label(c)) for c in scols], d=dh)
-    # the local data, with character primes above every prime of every relation
-    qmin = 2
-    for l in itertools.islice(M.src, nrows):
-        qmin = max([qmin] + ([int(l[2:])] if l.startswith('f:') else [int(h, 16) for h in l.split(':', 1)[1].split(',') if h]))
+    qmin, skip = char_floor(itertools.islice(M.src, nrows))
     P = [str(p) for p in F['bad_primes']]
     nq = max(4, (3 - F['r1']) // 2 + 3 * len(S) + k + NQS)
     small_field = len(str(abs(int(F['dK'])))) - 1 < PMIN_S_BELOW
-    d = base(F, P, S, qmin, nq, 2 if small_field else qmin + 1, qmin + 1)
+    d = base(F, P, S, qmin, nq, 2 if small_field else qmin + 1, qmin + 1, skip=skip)
     U = d['r1'] + d['r2'] + d['SK'] + k
     tb = time.time()
     log('Selmer: the local data, U = %d (%.0f s)' % (U, tb - tk))
@@ -1098,14 +1038,12 @@ def sieve_witness(state, M, res, nrows, proof, source, threads=1, log=LOG):
             new = sorted({j for j in e if j not in chars})
             if new:
                 chars.update(zip(new, par_map(lambda rs: characters(d, rs, F), [M_rel(j) for j in new], threads)))
-            x = reduce_mod(xor(chars, e), basis)
-            if x:
+            if A.insert(basis, xor(chars, e)):
                 out = set()
                 for j in e:
                     out ^= set(rk[j - nrows if j >= nrows else j + nx])
                 if not e or out:
                     raise RuntimeError('selmer: a kernel vector has an odd valuation outside S: a bug')
-                basis[x.bit_length() - 1] = x
                 els.append(e)
                 if len(els) == U:
                     break
@@ -1152,7 +1090,7 @@ SELMER_SCHEMA = 'rankbound-selmer-state-1'
 def selmer_fingerprint(F, proof, source, solve):
     """Return the fingerprint of the 2-descent's witness: its field, lower bound, solve, switches and format."""
     return runtime.fingerprint(schema=SELMER_SCHEMA, field=F, proof=proof, source=source, solve=solve,
-                               reduce_s=REDUCE_S, skip=SKIP, format=FORMAT6)
+                               reduce_s=REDUCE_S, skip=SKIP, format=SELMER_NORM_KERNEL)
 
 
 def selmer_save(folder, wit, fingerprint):
@@ -1207,7 +1145,7 @@ def bk_witness(F, M, res, kept, piv, need, S, dropped, proof, source, log=LOG, t
 
 
 def witness_of(who, F, d, a, B, btype, ns, S):
-    """Return the unpacked format-6 witness dict; who is (name, r, source, proof)."""
+    """Return the unpacked 2-Selmer witness dict (SELMER_NORM_KERNEL); who is (name, r, source, proof)."""
     r, src, proof = who['r'], who['source'], who['proof']
     c = a['claims']
     hyp = 'GRH' if btype == 'BDF' else 'none'
@@ -1243,7 +1181,7 @@ def witness_of(who, F, d, a, B, btype, ns, S):
         'ops': a['ops'], 'pivots': a['pivots'],
         **({'ops_s': a['ops_s'], 'pivots_s': a['pivots_s']} if a['ops_s'] is not None else {}),
         'elements': a['elements'],
-        'format': FORMAT6})
+        'format': SELMER_NORM_KERNEL})
     return wit
 
 
@@ -1252,8 +1190,7 @@ def witness_of(who, F, d, a, B, btype, ns, S):
 def field_disc(curve):
     """Return d_K, the discriminant of the cubic field of curve."""
     P = [int(p) for p in curve.bad_primes]
-    b2, b4, b6, _ = cv.binv(cv.minimal(cv._ainvs5(curve.ainvs), P)[0])
-    return fld.disc(fld.maximal_form([16 * b6, 8 * b4, b2, 1], [2, 3] + P)[0])
+    return fld.disc(fld.maximal_form(cv.division_cubic(cv.minimal(cv._ainvs5(curve.ainvs), P)[0]), [2, 3] + P)[0])
 
 
 def say_bound(wit):
@@ -1271,8 +1208,9 @@ class Selmer(Folder):
     route = 'SPLIT'
 
     def precheck(self, curve):
-        """Refuse the curve before any work (ValueError)."""
+        """Refuse the curve before any work (ValueError, RankboundError if r is not the number of points)."""
         cv.checked(curve)
+        cv.check_r(curve)
 
     def estimate(self, curve, cores=1, ecm_hours=1.0, quiet=False, given=None):
         """Return the unconditional bound's estimate in core-hours, reported unless quiet."""
@@ -1286,12 +1224,7 @@ class Selmer(Folder):
         """Bound the rank unconditionally and return the unchecked witness as ProofData; raise Stopped at the end."""
         cores, ecm_hours = resources.cores, resources.ecm_hours
         budget.check()
-        if curve.composites:
-            if not ecm_hours:
-                raise FactorisationNeeded('The discriminant is not fully factored. Give its prime factors with '
-                                          '--bad-primes.', [{'n': c, 'digits': len(c)} for c in curve.composites])
-            cv.check_composites(curve)
-            curve = cv.factor_in(self.dir, curve, ecm_hours, cores, 1.0, budget)
+        curve = cv.factor_composites(self.dir, curve, ecm_hours, cores, budget)
         if curve.proof and curve.r:         # check the points before any work
             cv.check_cyclic(field_disc(curve), curve.r)
         cv.save(self.dir, curve)
@@ -1319,11 +1252,7 @@ class Selmer(Folder):
 
 # ========== the route SIEVE: the 2-Selmer group on the sieve's relations (sieve.py), under the GRH
 
-def torsion_list(t):
-    """Return the torsion as a list of ints, from a list or a string '2,4' or '[2, 4]'."""
-    if isinstance(t, list):
-        return [int(x) for x in t]
-    return [int(x) for x in str(t or '').strip('[]').split(',') if x.strip()]
+PARTS = ('sieve', 'checks', 'fixed')     # the estimate's parts in run.json (estimate_parts)
 
 
 class Job(Folder):
@@ -1335,10 +1264,8 @@ class Job(Folder):
     """
     method = 'selmer'
     route = 'sieve'
-
-    def precheck(self, curve):
-        """Refuse the curve before any work (ValueError)."""
-        cv.checked(curve)
+    cores = 1                                  # this run's, which the checks' part of the estimate scales with
+    precheck = Selmer.precheck
 
     def __init__(self, workdir):
         super().__init__(workdir)
@@ -1370,12 +1297,7 @@ class Job(Folder):
                 self.check_proof(curve)
                 cv.save(self.dir, curve)
                 return F
-            if curve.composites:
-                if not ecm_hours:
-                    raise FactorisationNeeded('The discriminant is not fully factored. Give its prime factors with '
-                                              '--bad-primes.', [{'n': c, 'digits': len(c)} for c in curve.composites])
-                cv.check_composites(curve)
-                curve = cv.factor_in(self.dir, curve, ecm_hours, cores, 1.0, runtime.current())
+            curve = cv.factor_composites(self.dir, curve, ecm_hours, cores, runtime.current())
             F = fld.prepare(self.dir, curve.ainvs, curve.bad_primes, r=curve.r, name=curve.name,
                             minimal_model=curve.minimal_model)
             self.check_proof(curve)
@@ -1419,24 +1341,44 @@ class Job(Folder):
             prm = sieve.tune(self.dir, fld.load(self.dir), lpb_min=lpb_min)
         finally:
             os.close(fd)
-        self.note(estimate=sieve.sieve_estimate(prm))
+        e = sieve.estimate(prm, self.cores)
+        self.store.new_estimate(round(e['total'], 4), estimate_parts={k: round(e[k], 4) for k in PARTS})
         return prm
 
     def retune(self, err):
-        """Re-tune at a larger lpb after the sieve dried up; the finished slices stay valid."""
+        """Re-tune at a larger lpb after the sieve dried up; the finished slices stay valid.
+
+        Return the new parameters, or None when lpb cannot go higher and the dry check's bound stands (STOP
+        'plateau').
+        """
         S = sieve.State(self.dir)
         prm = S.params()
         if prm is None:
             raise err
         lpb = prm['lpb0'] + 2
         if prm.get('siever') == 'given' or lpb > sieve.LPB_MAX:
-            raise err
+            return self.plateau(S, err)
         say('retune')
         S.drop_params(aside='params_lpb%d.json' % prm['lpb0'])
-        new = self.tune(lpb_min=lpb)
-        if new['lpb0'] <= prm['lpb0']:           # never re-tune to the same lpb
-            raise err
+        try:
+            new = self.tune(lpb_min=lpb)
+        except RuntimeError:                    # the trial finds too few relations at every larger lpb
+            if not err.plateau:
+                raise
+            new = None
+        if new is None or new['lpb0'] <= prm['lpb0']:   # never re-tune to the same lpb
+            if err.plateau:
+                S.drop_params()
+                S.save_params(prm)
+            return self.plateau(S, err)
         return new
+
+    def plateau(self, S, err):
+        """Stop at the dry check's plateau if err allows it, else raise err."""
+        if not err.plateau:
+            raise err
+        S.write_stop('plateau')
+        return None
 
     def say_start(self, F):
         """Report the curve and its rank lower bound."""
@@ -1445,7 +1387,9 @@ class Job(Folder):
         say_lower(F.get('rank_lower_bound'), bool(cur.get('proof')))
 
     def estimate(self, curve, cores=1, ecm_hours=1.0, quiet=False, given=None):
-        """Prepare and tune, and return the sieve's estimate in core-hours (0 when finished or given)."""
+        """Prepare and tune, and return the run's estimate in core-hours, checks included (0 when finished or
+        given)."""
+        self.cores = cores
         if self.info().get('result'):
             if not quiet and self.info().get('key') == self.key:
                 self.earlier()                  # a finished folder: report its result
@@ -1456,14 +1400,16 @@ class Job(Folder):
         with self.logging():
             self.prepare(curve, ecm_hours, cores)
             prm = sieve.State(self.dir).params() or self.tune()
-        h = sieve.sieve_estimate(prm)
+        e = sieve.estimate(prm, cores)
         if not quiet:
-            say('est_sieve', name=curve.name, about=about(h), wall='' if h < 0.01 else ', %s on %s' % (
-                duration(h * 3600 / max(1, cores)), plural(cores, 'core')))
-        return h
+            say('est_sieve', name=curve.name, about=about(e['sieve']), all='' if e['total'] < 0.01 else text(
+                'est_all', checks=core_hours(e['checks']), total=core_hours(e['total']), wall=duration(e['wall_s']),
+                cores=plural(cores, 'core')))
+        return e['total']
 
     def sieve_shard(self, curve, cores=1, shard=(1, 1), budget=None, budget_core_hours=None):
         """Sieve share K of N until the folder has the next check's relations, within the budgets."""
+        self.cores = cores
         b = budget if budget is not None else runtime.Budget()
         with runtime.scope(b):
             h = self.estimate(curve, cores, quiet=True)
@@ -1481,7 +1427,8 @@ class Job(Folder):
                 except sieve.DriedUp as e:
                     if n > 1:
                         raise
-                    self.retune(e)
+                    if self.retune(e) is None:  # lpb cannot go higher: the dry check's plateau
+                        return 0
 
     def witness(self, jobs=1, budget=None, outcome=None):
         """Make the witness of the best solve and return it as unchecked ProofData.
@@ -1521,14 +1468,16 @@ class Job(Folder):
             if V is None or V.last is None:
                 names, rec = S.best(la)
                 if names is None and outcome in sieve.FINAL:      # no solve to certify
-                    raise runtime.final_stop(self.dir, outcome, final_reason(S, jobs))
+                    raise Stopped(self.dir, outcome=outcome, reason=final_reason(S, jobs))
                 V = sieve.Solver.of(S, F, prm, jobs)
                 V.budget = b
                 V.load(names)
                 if rec:         # that solve's column count
                     V.M.pad = rec.get('ncols', 0)
+                kw = (rec or {}).get('solve') or {}     # as the sieve solved, so its elimination is reused
                 V.last = linalg.solve(V.M, la, V.target, keep=rec['keep'] if rec else V.M.ns, threads=jobs,
-                                      name='best' if rec else 'elim', budget=b)
+                                      name='best' if rec else 'elim', budget=b, chars=V.chars() if kw.get('chars') else (),
+                                      dense_s=kw.get('dense_s'), dense_cap_mb=kw.get('dense_cap_mb'))
                 V.last_rows = len(V.M.rows)
                 if V.last.late is not None:
                     raise Stopped(self.dir)
@@ -1555,7 +1504,7 @@ class Job(Folder):
                'rank_bound': c['claims'].get('S_ctp', c['claims']['S']), 'claims': c['claims'], 'witness': path,
                'rank_lower_bound': r, 'r_proved': r is not None and (r == 0 or 'points' in c.get('rank_lower_bound', {})),
                'statement': c['statement'],
-               'relations': nrel, 'core_hours': round(cpu / 3600, 3), 'estimate_core_hours': sieve.sieve_estimate(prm),
+               'relations': nrel, 'core_hours': round(cpu / 3600, 3), 'estimate_core_hours': round(sieve.sieve_estimate(prm), 4),
                'G': c['claims']['G'], 'u': F['u'], 'n': F['n'], 'w': F['w'], 'minimal_model': F['minimal_model'],
                'conductor': fld.conductor(F), 'torsion': F.get('torsion'),
                'cost': {'sieve': round(cpu, 1), 'solve': round(sum(h.get('solve_s') or 0 for h in S.history()), 1),
@@ -1591,6 +1540,7 @@ class Job(Folder):
 
     def _prove(self, curve, req, resources, budget, given, meter):
         cores, ecm_hours = resources.cores, resources.ecm_hours
+        self.cores = cores
         window = budget.left()
         self.prepare(curve, ecm_hours, cores, rebind=True)
         F = fld.load(self.dir)
@@ -1608,11 +1558,12 @@ class Job(Folder):
             S.drop_params(aside='params_given.json')
             S.clear_stop()
             prm = self.tune()
-        meter.budget = self.store.set_budget(sieve.sieve_estimate(prm), resources.budget_core_hours)
+        est = sieve.estimate(prm, cores)['total']
+        meter.budget = self.store.set_budget(est, resources.budget_core_hours)
         if S.stopped() and S.stop_outcome() in sieve.FINAL:
             self.retry(S, window, cores, meter.budget)
         if not S.stopped():
-            say('how_sieve', about=about(sieve.sieve_estimate(prm)))
+            say('how_sieve', about=about(est))
         self.note(stage='sieving')
         norm = norm_target(F, F.get('rank_lower_bound'))
         while True:
@@ -1622,7 +1573,9 @@ class Job(Folder):
                                                             meter=meter, redecide=self.rebound, norm=norm)
                 break
             except sieve.DriedUp as e:                # each re-tune raises lpb by at least 2, up to LPB_MAX
-                self.retune(e)
+                if self.retune(e) is None:              # lpb cannot go higher: the dry check's plateau
+                    self.outcome, self.solver = 'plateau', None
+                    break
         if not self.outcome:
             if not S.stopped():
                 raise Stopped(self.dir)
@@ -1642,7 +1595,7 @@ def other_r_field(state, curve):
         return None
     if not isinstance(F, dict) or F.get('rank_lower_bound') == curve.r:
         return None
-    fp = fld.fingerprint(curve.ainvs, curve.bad_primes, F.get('rank_lower_bound'), curve.name)
+    fp = fld.fingerprints(curve.ainvs, curve.bad_primes, F.get('rank_lower_bound'), curve.name)
     return F if runtime.load(state, 'field', fld.FORMAT, fp) is not None else None
 
 
@@ -1916,9 +1869,7 @@ class K:
     def coords(self, y):
         """Return [c0, c1, c2, d] with y = (c0 + c1 alpha + c2 alpha^2)/d, d > 0 least."""
         x = [Fraction(c) for c in self.F.power(y)]
-        d = 1
-        for c in x:
-            d = d * c.denominator // math.gcd(d, c.denominator)
+        d = math.lcm(*(c.denominator for c in x))
         return [int(c * d) for c in x] + [d]
 
     def t2basis(self, P):
@@ -1956,18 +1907,9 @@ def _fq_mul(a, b, P):
 
 
 def _fq_pow(a, k, P):
-    r = [1]
-    while k:
-        if k & 1:
-            r = _fq_mul(r, a, P)
-        a = _fq_mul(a, a, P)
-        k >>= 1
-    return r
-
-
-def bits_int(v):
-    """Return the bit list v as an int, v[0] its bit 0."""
-    return sum(b << i for i, b in enumerate(v))
+    if P.f == 1:                                # constants mod p
+        return A.pmod([pow(a[0] if a else 0, k, P.p)], P.p)
+    return A.ppowmod(a, k, P.g, P.p)
 
 
 def smooth_ok(n, B, allowed=(), extra=()):
@@ -2133,8 +2075,7 @@ def rel(r, H, lab):
 def sel_head(mm, f, P, S):
     """Return (m1head's record, (the field, W, theta, the real roots of f times 2^640, floored))."""
     k = kfield(f, P)
-    b2, b4, b6, _ = cv.binv(mm)
-    W = [16 * b6, 8 * b4, b2, 1]
+    W = cv.division_cubic(mm)
     th = theta(k, W, mm, P)
     rr = A.real_roots_floor(f, 640)
     d = record()
@@ -2162,11 +2103,9 @@ def is_root(k, W, th):
 
 def theta(k, W, mm=None, P=()):
     """Return theta on 1, alpha, alpha^2 with W(theta) = 0, checked exactly."""
-    import itertools
     if mm is not None:
         f, th = fld.field_of([int(a) for a in mm], [2, 3] + [int(p) for p in P])
-        c0, c1, c2, c3 = W
-        dW = c1 * c1 * c2 * c2 - 4 * c0 * c2 ** 3 - 4 * c1 ** 3 * c3 - 27 * c0 * c0 * c3 * c3 + 18 * c0 * c1 * c2 * c3
+        dW = fld.disc(W)
         th = tuple(Fraction(x) for x in th)
         if [int(c) for c in f] == k.f and not (dW >= 0 and math.isqrt(dW) ** 2 == dW) and is_root(k, W, th):
             return list(th)
@@ -2174,7 +2113,8 @@ def theta(k, W, mm=None, P=()):
         ctx.prec = 80
         rf, cf = A.roots(k.f, 60)
         rw, cw = A.roots(W, 60)
-        ev = lambda j, re, im: _emb(k.F.power(tuple(int(i == j) for i in range(3))), re, im)
+        B = _obasis(k.F)
+        ev = lambda j, re, im: _emb(B[j], re, im)
         for perm in itertools.permutations(rw):
             for sg in ((1, -1) if cw else (1,)):
                 M, v = [], []
@@ -2209,11 +2149,10 @@ def t2gram(f, F, digits=40):
         emb = [(z, Decimal(0), 1) for z in rr] + [(re, im, 2) for re, im in cc]
         with localcontext() as ctx:
             ctx.prec = digits + 10
-            E = [[(Fraction(a), Fraction(b), w) for re, im, w in emb
-                  for a, b in [_emb(F.power(tuple(int(i == j) for i in range(3))), re, im)]] for j in range(3)]
+            E = [[(Fraction(a), Fraction(b), w) for re, im, w in emb for a, b in [_emb(x, re, im)]] for x in _obasis(F)]
         G = [[sum(w * (a[0] * b[0] + a[1] * b[1]) for a, b in zip(E[i], E[j]) for w in [a[2]]) for j in range(3)]
              for i in range(3)]
-        if G[0][0] > 0 and G[0][0] * G[1][1] - G[0][1] ** 2 > 0 and A.det3(G) > 0:
+        if _definite(G):
             return G
         digits *= 2
     raise ArithmeticError('t2gram: no positive definite T2 form on the basis of O')
@@ -2227,9 +2166,19 @@ def t2int(G):
     s = T2_BITS
     while True:
         Gi = [[round(Fraction(x) * 2 ** s) for x in r] for r in G]
-        if Gi[0][0] > 0 and Gi[0][0] * Gi[1][1] - Gi[0][1] * Gi[1][0] > 0 and A.det3(Gi) > 0:
+        if _definite(Gi):
             return Gi
         s *= 2
+
+
+def _definite(G):
+    """Return whether the symmetric 3 x 3 G is positive definite (its leading minors)."""
+    return G[0][0] > 0 and G[0][0] * G[1][1] - G[0][1] * G[1][0] > 0 and A.det3(G) > 0
+
+
+def _obasis(F):
+    """Return O's basis in power coordinates."""
+    return [F.power(tuple(int(i == j) for i in range(3))) for j in range(3)]
 
 
 def _emb(x, re, im):
@@ -2242,9 +2191,12 @@ def places(k, S):
 
 
 def chars(f, S, qmin, nq):
+    """Return nq characters [q, a root of f mod q], q > qmin prime, not in S, not dividing f[3], below 2^64."""
     out, q = [], max(qmin, 3)
     while len(out) < nq:
         q = A.next_prime(q + 1)
+        if q >= 1 << 64:
+            raise RuntimeError('selmer: no character prime below 2^64 above %d' % qmin)
         if q in S or f[3] % q == 0:
             continue
         rt = A.roots_mod(f, q)
@@ -2263,7 +2215,7 @@ def pld(k, p, Q):
         while F.val((t, -1, 0), Q) > 0:
             t += 1
         be = fld.pinv(k.f, (t, -1, 0))
-        ct = bits_int(k.cls((t, -1, 0), Q))
+        ct = A.pack(k.cls((t, -1, 0), Q))
     z = k.res(be, Q)
     g = _minpoly(z, Q)
     tab = None
@@ -2276,14 +2228,14 @@ def pld(k, p, Q):
         q, c = p ** M, (2 * Q.e + 1 if p == 2 else 1)
         rtab = (M, [_cls_or_none(k, (a0 - b0 * be[0], -b0 * be[1], -b0 * be[2]), Q, lambda v: v + c <= Q.e * M)
                     for b0 in range(q) for a0 in range(q)])
-    return {'p': int(p), 'e': Q.e, 'f': Q.f, 't': t, 'g': [int(c) for c in g], 'cp': bits_int(k.cls((p, 0, 0), Q)),
+    return {'p': int(p), 'e': Q.e, 'f': Q.f, 't': t, 'g': [int(c) for c in g], 'cp': A.pack(k.cls((p, 0, 0), Q)),
             'ct': ct, 'tab': tab, 'rtab': rtab}
 
 
 def _cls_or_none(k, x, Q, okv):
     if not any(x):
         return None
-    return bits_int(k.cls(x, Q)) if okv(k.F.val(x, Q)) else None
+    return A.pack(k.cls(x, Q)) if okv(k.F.val(x, Q)) else None
 
 
 def _minpoly(z, Q):
@@ -2304,9 +2256,7 @@ def _minpoly(z, Q):
         det = (M[0][0] * M[1][1] - M[0][1] * M[1][0]) % p
         return [det, -tr % p, 1]
     m2 = sum(M[i][i] * M[j][j] - M[i][j] * M[j][i] for i in range(3) for j in range(i + 1, 3)) % p
-    (a, b, c), (d, e_, f_), (g, h, i_) = M
-    det = (a * (e_ * i_ - f_ * h) - b * (d * i_ - f_ * g) + c * (d * h - e_ * g)) % p
-    return [-det % p, m2, -tr % p, 1]
+    return [-A.det3(M) % p, m2, -tr % p, 1]
 
 
 def inf_points(W, th, f):
@@ -2317,19 +2267,33 @@ def inf_points(W, th, f):
         if len(RR) < 3:
             return [], []
         e = realroots(W)
+        M = 64
+        while True:
+            fl = A.real_roots_floor(W, M)
+            if fl[1] - fl[0] >= 4:
+                break
+            M *= 2
+        lo, hi = Fraction(fl[0] + 1, 2 ** M), Fraction(fl[1], 2 ** M)      # e0 < lo < hi <= e1, exactly
         xx = A.bestappr((e[0] + e[1]) / 2, 2 ** 20)
+        if not lo <= xx < hi:           # close roots: the convergent can miss (e0, e1), where W > 0
+            xx = Fraction((fl[0] + fl[1]) // 2, 2 ** M)
+        if A.peval(W, xx) <= 0:
+            raise RuntimeError('selmer: the real point %s has W(x) <= 0: a bug' % xx)
         x = Decimal(xx.numerator) / xx.denominator
         tc = [Decimal(c.numerator) / c.denominator for c in map(Fraction, th)]
-        return [xx], [[int(x - (tc[0] + tc[1] * z + tc[2] * z * z) < 0) for z in RR]]
+        s = [int(x - (tc[0] + tc[1] * z + tc[2] * z * z) < 0) for z in RR]
+        if sum(s) != 2:                 # e0 < x < e1 < e2: x - theta is positive at exactly one real place
+            raise RuntimeError('selmer: the signs of the real point %s are %s: a bug' % (xx, s))
+        return [xx], [s]
 
 
 def local_points(k, W, th, p, PLp, t, rng, tries=200000):
     """Return (points, class bits): x with W(x) a nonzero square in Q_p whose classes span dimension t."""
     if t == 0:
         return [], []
-    J = A.val(_disc3(W), p) // 2 + 4
+    J = A.val(fld.disc(W), p) // 2 + 4         # disc is invariant under reversal
     Z = [r for g in (W, A.pderiv(W)) for r in A.padic_roots(g, p, 2 * J + 10)]
-    X, C, basis, kk = [], [], [], 4
+    X, C, basis, kk = [], [], {}, 4
     for i in range(1, tries + 1):
         if i % 200 == 0:
             kk += 1
@@ -2341,7 +2305,7 @@ def local_points(k, W, th, p, PLp, t, rng, tries=200000):
         if not w or not A.is_square_qp(w, p):
             continue
         cl = sum((k.cls((xx - th[0], -th[1], -th[2]), Q) for Q in PLp), [])
-        if A.insert(basis, sum(b << i for i, b in enumerate(cl))):
+        if A.insert(basis, A.pack(cl)):
             X.append(xx)
             C.append(cl)
         if len(X) == t:
@@ -2349,27 +2313,20 @@ def local_points(k, W, th, p, PLp, t, rng, tries=200000):
     raise RuntimeError('m1points: the local image at %d has rank %d < %d after %d tries' % (p, len(X), t, tries))
 
 
-def _disc3(W):
-    d, c, b, a = W
-    return fld.disc((a, b, c, d))
-
-
-def sel_base(mm, f, P, qmin, nq, S):
+def sel_base(mm, f, P, qmin, nq, S, skip=()):
     """Return (m1base's record, the field)."""
     d, (k, W, th, rr) = sel_head(mm, f, P, S)
     d['realq'] = (640, [int(x) for x in rr])
-    d['chars'] = [[int(q), int(c)] for q, c in chars(f, set(S), qmin, nq)]
+    d['chars'] = [[int(q), int(c)] for q, c in chars(f, set(S) | set(skip), qmin, nq)]
     PL = places(k, S)
     d['cls'] = [[int(p), k.width(Q)] for p, Q in PL]
     d['pld'] = [pld(k, p, Q) for p, Q in PL]
     xi, ci = inf_points(W, th, f)
-    d['pts']['inf'] = ([str(x) for x in xi], [bits_int(c) for c in ci if c])
+    d['pts']['inf'] = ([str(x) for x in xi], [A.pack(c) for c in ci])
     rng = random.Random(1)
     for p in sorted(S):
-        dec = k.dec(p)
-        t = sum(1 for Q in dec if Q.e == 1 and Q.f == 1)
-        X, C = local_points(k, W, th, p, dec, (2 if t == 3 else t) + (p == 2), rng)
-        d['pts'][str(p)] = ([str(x) for x in X], [bits_int(c) for c in C if c])
+        X, C = local_points(k, W, th, p, k.dec(p), dims_of(d, p), rng)
+        d['pts'][str(p)] = ([str(x) for x in X], [A.pack(c) for c in C])
     return d, k
 
 
@@ -2387,9 +2344,9 @@ def sel_local(mm, f, P, B0, nsplit, smax, nq, L, S):
     return d, k
 
 
-def sel_sieve(mm, f, P, qmin, nq, pmin, lim, nsplit, smax, S):
+def sel_sieve(mm, f, P, qmin, nq, pmin, lim, nsplit, smax, S, skip=()):
     """m1sieve: sel_base's record with the S-unit relations of the primes above S from pmin."""
-    d, k = sel_base(mm, f, P, qmin, nq, S)
+    d, k = sel_base(mm, f, P, qmin, nq, S, skip)
     Ss = set(S)
     d['rels'] += sunits(k, Ss, pmin, nsplit, smax, lambda n: smooth_ok(n, lim, Ss, k.P))
     return d
@@ -2408,10 +2365,10 @@ def sel_batch(f, P, rels, items, Q, S):
                 with localcontext() as ctx:
                     ctx.prec = 110
                     RR = realroots(f)
-            out.append((j, -1, bits_int(sgn(r, RR) + [chi(r, q) for q in Q])))
+            out.append((j, -1, A.pack(sgn(r, RR) + [chi(r, q) for q in Q])))
         else:
             x = fld.relation_el(r)
-            out += [(j, s, bits_int(k.cls(x, PL[s][1]))) for s in t]
+            out += [(j, s, A.pack(k.cls(x, PL[s][1]))) for s in t]
     return out
 
 

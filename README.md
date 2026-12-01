@@ -13,33 +13,36 @@ For curves with 2-torsion, `rankbound` bounds the rank unconditionally by descen
 
 ## Database
 
-The database covers the 8,172 curves of ICARM's [Elliptic Curve Rank Leaderboard](https://elliptic-rank.icarm.cloud/) submitted before 11/26/2026 00:00 UTC.
+The database covers the 8,512 curves of ICARM's [Elliptic Curve Rank Leaderboard](https://elliptic-rank.icarm.cloud/) submitted before 2026-12-01 00:00 UTC.
 For each curve, it gives the rank lower bound $r$ from ICARM's points, an upper bound $S$, and whether
-$\mathrm{rank}~E(\mathbb{Q}) = r$ is proved. For the 4,419 curves with rational 2-torsion, the bound is unconditional,
+$\mathrm{rank}~E(\mathbb{Q}) = r$ is proved. For the 4,512 curves with rational 2-torsion, the bound is unconditional,
 and every one is sharp.
 
-For the 3,753 curves without rational 2-torsion, the bound assumes the GRH. Here, 3,745 have a sharp proven rank, four have
-a non-sharp upper bound, and four were not bounded. Of the four, #289 had a
+For the 4,000 curves without rational 2-torsion, the bound assumes the GRH. Here, 3,994 have a sharp proven rank, one (#442) has
+a non-sharp upper bound, and five were not bounded. Of the five, #289 and #8503 had a
 discriminant too large to be factored, #374 and #443 gave too few relations, and the cubic field of #568 has a coefficient
-too large for the siever. Sharp upper bounds are obtained for the rank of every curve on ICARM of rank 31 and rank 32, so
+too large for the siever. Sharp upper bounds are obtained for the rank of every curve on ICARM of rank at least 20 other than #8503, so
 their ranks are proven exact under the GRH.
 
 For each curve, we store a *witness*, or a JSON file proving its rank upper bound. For curves with rational 2-torsion,
 each witness contains the bases of its Selmer groups and the data of its pairings. For curves without 2-torsion, each
 witness contains the curve's relations and the steps of Gaussian elimination that prove its bound. The witnesses are on
-[Zenodo](https://doi.org/10.5281/zenodo.23479585), where the witnesses for each curve on ICARM can be installed. For
-example, to install the witness for curve #3862 (rank 28), download `icarm_rank28.json.gz` and run:
+[Zenodo](https://doi.org/10.5281/zenodo.23479585), where the witnesses for each curve on ICARM can be downloaded. For
+example, to unpack and check the witness for curve #3862 (rank 28), download `icarm_rank28.json.gz` and run:
 
 ```
 rankbound unpack icarm_rank28.json.gz --ids 3862
 rankbound check witnesses/icarm3862.witness.json.gz
 ```
 
+Alternatively, `rankbound fetch 3862` downloads only the witness of #3862 and checks it against its
+sha256.
+
 ## Requirements
 
 - Python 3.9 or later
 - A C compiler
-- PARI/GP 2.17 or later (optional for checking witnesses)
+- PARI/GP 2.17 or later (required to check witnesses; without it, bounds are computed but their witnesses are not checked)
 - GMP-ECM (optional)
 
 ## Installation
@@ -82,7 +85,7 @@ $ rankbound bound 0,-1,1,-929,-10595
 10:45:14 Rank 0, assuming the GRH. Witness: rankbound_work/0_-1_1_-929_-10595/0_-1_1_-929_-10595.witness.json.gz (checked)
 ```
 
-Since $E$ has no rational 2-torsion, `rankbound` sieves for relations in the cubic field $F_E$ and uses them to show
+Since $E$ does not have rational 2-torsion, `rankbound` sieves for relations in the cubic field $F_E$ and uses them to show
 that $\dim \mathrm{Sel}_2(E) \le 2$.
 
 ### Checking a witness
@@ -93,12 +96,12 @@ exactly 0 assuming the GRH:
 
 ```
 $ rankbound check rankbound_work/0_-1_1_-929_-10595/0_-1_1_-929_-10595.witness.json.gz
-10:45:14 Checker 192362ff127cff91 with PARI/GP 2.17.4, 24 November 2026 at 10:45 AM. Witness sha256 d56422910d92c440788ebb1b880a55952d1305f6913b31ba068cd9747f4f7572.
+10:45:14 Checker b8d6db86468ca9d4 with PARI/GP 2.17.4, 24 November 2026 at 10:45 AM. Witness sha256 eff3791b547ec33e5bba2d38113e47b7a5c33a8b79fe87c2ed62e13402644e4b (uncompressed 44256d155bdaac12b33467196c292ed77b138aa0d7163e4ec3bcffe9a9a667f1).
 10:45:14 0_-1_1_-929_-10595 passes in 0 seconds. Rank 0 (assuming the GRH).
 ```
 
 The first line records what the verdict depends on: the checker's source code (by its hash), the version of PARI/GP,
-and the witness (by its sha256). The second line gives the verdict and the statement proved.
+and the witness (by its sha256, and that of the uncompressed witness). The second line gives the verdict and the statement proved.
 
 ### More options
 
@@ -115,8 +118,10 @@ Running the same command again resumes an interrupted run.
 
 - [Algorithms](docs/algorithms.md): The mathematics behind each bound.
 - [Database](docs/database.md): A description of the database of computed rank bounds.
+- [Layout](docs/layout.md): What each file and folder is for.
 - [Usage](docs/usage.md): Commands and options.
-- [Verification](docs/verification.md): How the witnesses are formatted and checked.
+- [Verification](docs/verification.md): How the witnesses are checked.
+- [Witness specification](docs/witness-spec.md): The format of the witnesses.
 
 ## References
 

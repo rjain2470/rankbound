@@ -277,6 +277,9 @@ class TestInterrupts(unittest.TestCase):
             self.assertLess(time.time() - t, 15, out)
             self.assertNotEqual(p.returncode, 0, out)
             # the control, SIGKILL in place of these signals, fails here (the stopped children are left behind)
+            t = time.time()                 # a killed grandchild is torn down and reaped by init a moment later
+            while any(alive(k) for k in kids) and time.time() - t < 5:
+                time.sleep(0.1)
             self.assertEqual([k for k in kids if alive(k)], [], 'processes left behind after %s' % sig)
             self.assertEqual(glob.glob(os.path.join(B, 'slices', '*.part')), [])
             self.assertIsNone(runtime.read_json(os.path.join(B, 'run.json')).get('result'))
@@ -398,7 +401,7 @@ class TestArithGuards(unittest.TestCase):
         m = A.next_prime(1 << 399) * 3
         for fn, ok in ((C.power_base, True), (M.old_power_base, False)):
             log = []
-            with counting(C, 'root', log):
+            with counting(A, 'iroot', log):
                 self.assertEqual(fn(m), (m, 1))
             self.assertEqual(len(log) <= 100, ok, (fn.__name__, len(log)))     # measured 78 and 400
 

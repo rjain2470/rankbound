@@ -11,6 +11,7 @@ from typing import Any, Dict, Optional
 
 from . import core, machine, runtime
 from .core import GRH, UNCONDITIONAL, LowerBound, ProofData, Request, Resources, Result, Stopped, Verdict
+from .messages import CORES_WHY, FOLDER_WORD, METHODS, core_hours, duration, plural, result_words, shown
 
 DESCENT, SPLIT, SIEVE = 'descent', 'SPLIT', 'sieve'
 DIR = 'rankbound_work'                  # the default root of the work folders (the CLI's --dir)
@@ -80,14 +81,13 @@ def _points_digest(proof):
     return hashlib.sha256(json.dumps([proof.get('points'), proof.get('ainvs')]).encode()).hexdigest()
 
 
-def request_of(curve, meth, workdir, relations=None, options=None, model_map=None, budget=None):
+def request_of(curve, meth, workdir, relations=None, options=None, budget=None):
     """Return the normalized Request of the Curve on the route meth, in workdir.
 
-    A run does not compute model_map, since that could factor the discriminant again.
+    A run leaves model_map None, since computing it could factor the discriminant again.
     """
     mm = tuple(str(x) for x in curve.minimal_model) if curve.minimal_model is not None else None
     return Request(source=tuple(str(x) for x in curve.ainvs), minimal_model=mm,
-                   model_map=None if model_map is None else tuple(str(x) for x in model_map),
                    hypothesis=hypothesis_of(meth), relations=relations, lower=lower_of(curve), name=curve.name,
                    output=os.path.abspath(workdir),
                    bad_primes=None if curve.bad_primes is None else tuple(str(p) for p in curve.bad_primes),
@@ -179,11 +179,12 @@ def lookup(mm, uncond=False, given_r=None):
     grh = row.get(cv.COL_GRH, 'yes') != 'no'
     return Result(name=row['name'], rank_bound=S, rank_lower_bound=int(r) if r else None, r_proved=r_proved,
                   proved_equal=S == 0 or (r_proved and r != '' and S == int(r)), grh=grh,
-                  method=cv.table_method(row), statement=cv.table_statement(row), witness=row['file'],
+                  method=cv.table_method(row), statement=cv.table_statement(row), witness=None,
                   checked=None, minimal_model=list(mm),
-                  torsion=[int(x) for x in tor.strip('[]').split(',') if x.strip()] if tor else None, known=True,
+                  torsion=core.torsion_list(tor) if tor else None, known=True,
                   hypothesis=GRH if grh else UNCONDITIONAL, lower_bound=('proved' if r_proved else 'cited') if r else None,
-                  outcome='table', verification='unavailable', origin='table', details={'row': dict(row)})
+                  outcome='table', verification='unavailable', origin='table', details={'row': dict(row)},
+                  record_file=row['file'])
 
 
 # ---------- verify
@@ -217,7 +218,7 @@ def verify(path, curve=None, budget=None, cores=1, logfile=None, checker=None):
         cmd.append(snap)
         root = os.path.dirname(HERE)
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([root] + [p for p in [os.environ.get('PYTHONPATH')] if p]))
-        rc, out, err = runtime.run(cmd, budget=b, env=env)
+        rc, out, err = runtime.run(cmd, budget=b, env=env, cwd=tmp)     # no package in the caller's cwd shadows root's
         if logfile:
             with open(logfile, 'w') as f:
                 f.write((err or '') + (out or ''))
@@ -266,12 +267,9 @@ def committed(v, sha):
 def bind(req, proof, verdict, workdir, origin='computed', final=None, prov=None):
     """Return (run.json record, Result) of the proof with its verdict."""
     v = against(proof, verdict)
-    S, lb = proof.rank_bound, proof.rank_lower_bound
-    rec = dict(proof.record)
-    rec.update(name=req.name, GRH=proof.hypothesis == GRH, rank_bound=S, rank_lower_bound=lb, r_proved=proof.r_proved,
-               witness=proof.witness, method=proof.method, checked=core.checked_of(v.state), verification=v.state,
-               witness_sha256=v.sha256, checker=v.checker, run_outcome=final['outcome'] if final else 'completed',
-               request=req.key(), statement=v.statement or proof.statement, final=final)
+    rec = record_of(proof, req, checked=core.checked_of(v.state), verification=v.state, witness_sha256=v.sha256,
+                    checker=v.checker, run_outcome=final['outcome'] if final else 'completed', request=req.key(),
+                    statement=v.statement or proof.statement, final=final)
     if prov is not None:
         rec['provenance'] = prov
     rec.setdefault('outcome', proof.outcome)
@@ -281,20 +279,26 @@ def bind(req, proof, verdict, workdir, origin='computed', final=None, prov=None)
     return rec, result_of(rec, workdir, req, origin)
 
 
+def record_of(proof, req, **kw):
+    """Return the run.json record of proof for req: proof.record, the bound's fields, then kw."""
+    rec = dict(proof.record)
+    rec.update(name=req.name, GRH=proof.hypothesis == GRH, rank_bound=proof.rank_bound,
+               rank_lower_bound=proof.rank_lower_bound, r_proved=proof.r_proved, witness=proof.witness,
+               method=proof.method, **kw)
+    return rec
+
+
 def result_of(rec, workdir, req=None, origin='computed'):
     """Return the Result of a run.json record."""
-    from .messages import METHODS
     S, lb = rec['rank_bound'], rec['rank_lower_bound']
     rp = bool(rec.get('r_proved'))
     ver = rec.get('verification') or {True: 'accepted', False: 'rejected'}.get(rec.get('checked'), 'unavailable')
-    tor = rec.get('torsion')
-    tor = [int(x) for x in (tor if isinstance(tor, list) else str(tor or '').strip('[]').split(',')) if str(x).strip()]
     return Result(name=rec['name'], rank_bound=S, rank_lower_bound=lb, r_proved=rp,
                   proved_equal=ver == 'accepted' and (S == 0 or (rp and S == lb)),
                   grh=bool(rec['GRH']), method=METHODS.get(rec.get('method'), rec.get('method') or ''),
                   statement=rec['statement'], witness=rec['witness'], checked=core.checked_of(ver),
                   core_hours=rec.get('core_hours') or 0.0, workdir=workdir, minimal_model=rec.get('minimal_model'),
-                  conductor=rec.get('conductor'), torsion=tor, G=rec.get('G'), details=rec,
+                  conductor=rec.get('conductor'), torsion=core.torsion_list(rec.get('torsion')), G=rec.get('G'), details=rec,
                   hypothesis=GRH if rec['GRH'] else UNCONDITIONAL,
                   lower_bound=None if lb is None else 'proved' if rp else 'cited',
                   outcome=rec.get('run_outcome') or 'completed', verification=ver, origin=origin,
@@ -321,9 +325,18 @@ def save_proof(workdir, req, proof):
     return runtime.inspect(workdir, PROOF, digests=False)[1]['files'][name]['sha256']
 
 
+def proof_keys(req):
+    """Return the request's key, with that of its curve as [a4, a6] when it is [0, 0, 0, a4, a6]: a folder made
+    when curve lists kept a4, a6 as given still finds its committed witness."""
+    i = req.identity()
+    c = [str(x) for x in i['curve']]
+    return (req.key(), core.digest(dict(i, curve=i['curve'][3:]))) if len(c) == 5 and c[:3] == ['0', '0', '0'] \
+        else req.key()
+
+
 def pending_proof(workdir, req):
     """Return (ProofData, sha256) of the request's committed, unchecked witness, or (None, None)."""
-    m = runtime.load(workdir, PROOF, PROOF_SCHEMA, req.key())
+    m = runtime.load(workdir, PROOF, PROOF_SCHEMA, proof_keys(req))
     if m is None:
         return None, None
     try:
@@ -352,10 +365,16 @@ def bind_folder(J, curve, given=None):
 
     Another r or other points share the work and leave run.json as it is.
     """
-    gd = given.digest if given is not None else (J.info().get('key') or {}).get('relations')
-    req = request_of(curve, J.route, J.dir, gd)
+    req = request_of(curve, J.route, J.dir, relations_of(J, given))
     J.key = req.identity()
-    J.store.begin(J.key, **dict(initial(req, J.route), method=J.method))
+    J.store.begin(J.key, **initial(req, J.route))
+
+
+def relations_of(J, given):
+    """Return the request's relations digest: the given relations', else the one J's SIEVE folder was bound to."""
+    if given is not None:
+        return given.digest
+    return (J.info().get('key') or {}).get('relations') if J.route == SIEVE else None
 
 
 def begin(store, req, meth):
@@ -364,13 +383,7 @@ def begin(store, req, meth):
     A request that differs only in r or its points takes over the folder and drops the old result.
     """
     key = req.identity()
-    try:
-        store.begin(key, rebind=True, **initial(req, meth))
-    except runtime.Mismatch as e:
-        old = e.old
-        if isinstance(old, dict) and old.get('hypothesis') != req.hypothesis and dict(old, hypothesis=req.hypothesis) == key:
-            raise runtime.Mismatch(runtime.text('other_grh' if old['hypothesis'] == GRH else 'other_unc'), old, key)
-        raise
+    store.begin(key, rebind=True, **initial(req, meth))      # another hypothesis: Mismatch other_grh / other_unc
     return key
 
 
@@ -383,6 +396,11 @@ def rebased(rec, workdir):
     return rec
 
 
+def drop_result(store, key):
+    """Remove key's published result from run.json, so nothing shows or checks a witness that is gone."""
+    store.update(key, result=None, result_key=None, rank_bound=None)
+
+
 def changed(rec):
     """Return whether a published witness's bytes differ from its recorded sha256."""
     w, sha = rec.get('witness'), rec.get('witness_sha256')
@@ -393,8 +411,7 @@ def done_before(rec, req, say=True):
     """Return the Result of an earlier published result, reported again if say."""
     res = result_of(dict(rec, earlier=True), req.output, req, 'resumed')
     if say:
-        runtime.say('done_before', rank=rank_words(res), hyp='assuming the GRH' if res.grh else 'unconditionally',
-                    path=shown(res.witness), checked=' (checked)' if res.checked else '')
+        runtime.say('done_before', **result_words(res))
     return res
 
 
@@ -411,12 +428,27 @@ def proof_of_record(rec, meth):
                      reason=fin.get('reason'))
 
 
+def as_written(proof, wit):
+    """Return proof with the bound and statement of the 2-Selmer witness wit as written: one the packing refuses is
+    written without its norm-kernel claims, so its bound may be weaker, and the checker is held to that bound."""
+    cl = wit.get('claims')
+    if wit.get('format') == core.TWO_ISOGENY or not isinstance(cl, dict) or 'S' not in cl:
+        return proof
+    S = cl.get('S_ctp', cl['S'])
+    if S == proof.rank_bound and wit.get('statement') == proof.statement:
+        return proof
+    if S != proof.rank_bound:
+        runtime.say('bound_as_written', S=S, old=proof.rank_bound)
+    rec = dict(proof.record, rank_bound=S, statement=wit['statement'])
+    if 'claims' in rec:
+        rec['claims'] = cl
+    return dataclasses.replace(proof, rank_bound=S, statement=wit['statement'], record=rec)
+
+
 def attempted_of(proof, req):
     """Return the pending Result of a witness written but not checked."""
-    rec = dict(proof.record, name=req.name, rank_bound=proof.rank_bound, rank_lower_bound=proof.rank_lower_bound,
-               r_proved=proof.r_proved, GRH=proof.hypothesis == GRH, statement=proof.statement, witness=proof.witness,
-               method=proof.method, verification='pending', run_outcome='stopped')
-    return result_of(rec, req.output, req, 'resumed')
+    return result_of(record_of(proof, req, statement=proof.statement, verification='pending', run_outcome='stopped'),
+                     req.output, req, 'resumed')
 
 
 def final_of(outcome, reason, store, resources, window):
@@ -434,15 +466,23 @@ def kept(store, key, rec, req):
     if not rec.get('checked'):
         return None
     d, b = os.path.split(rec['witness'])
-    if '.best.' not in b:
-        dst = os.path.join(d, b.replace('.witness.', '.best.witness.', 1) if '.witness.' in b else 'best.' + b)
-        shutil.copyfile(rec['witness'], dst + '.part')
-        os.replace(dst + '.part', dst)
-        if runtime.sha256_file(dst)[0] != rec.get('witness_sha256'):
-            return None
-        rec = dict(rec, witness=dst)
-        store.publish(key, rec)
+    if '.best.' in b:
+        same = runtime.sha256_file(rec['witness'])[0] == rec.get('witness_sha256')
+        return result_of(rec, req.output, req, 'resumed') if same else None
+    dst = os.path.join(d, b.replace('.witness.', '.best.witness.', 1) if '.witness.' in b else 'best.' + b)
+    try:
+        with runtime.atomic_file(dst) as f:     # the bytes copied are the bytes hashed
+            if runtime.sha256_file(rec['witness'], f)[0] != rec.get('witness_sha256'):
+                raise _Changed
+    except _Changed:
+        return None
+    rec = dict(rec, witness=dst)
+    store.publish(key, rec)
     return result_of(rec, req.output, req, 'resumed')
+
+
+class _Changed(Exception):
+    """The witness to keep is not the one checked."""
 
 
 def grown(fin, resources, window):
@@ -454,24 +494,28 @@ def grown(fin, resources, window):
     return resources.cores > (fin.get('cores') or 0) or (old is not None and (window is None or window / 3600 > old * 1.05))
 
 
-def conclude(store, key, req, proof, budget=None, cores=1, checker=None, origin='computed', sha=None, final=None,
-             resources=None):
+def conclude(store, key, req, proof, b, cores, checker, origin, sha, final, resources):
     """Check proof's committed witness, bind the verdict and publish under key.
 
     If the checker cannot finish, the witness stays committed and the next run checks it.
     """
-    b = runtime.current() if budget is None else budget
     store.update(key, stage='checking')
     from . import curve as cv               # the checker's --curve needs all five a-invariants
     five = cv.ainvs_given(list(req.source))
     v = committed(against(proof, verify(proof.witness, five, b, cores, store.path('check.log'), checker)), sha)
     if v.state in ('limit', 'error'):
         runtime.raise_if_stopped(b)
-    if v.state != 'unavailable':
-        runtime.write_json(store.path('check.json'), dict(v.raw, sha256=v.sha256), None)
+    if v.state == 'unavailable':            # no verdict: none of an earlier check stays
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(store.path('check.json'))
+    else:                                   # the runner's verdict; the checker's own, if another, beside it
+        cj = dict(v.raw, sha256=v.sha256, verdict=v.state, reason=v.reason)
+        if v.raw.get('verdict', v.state) != v.state:
+            cj['checker_verdict'] = v.raw['verdict']
+        runtime.write_json(store.path('check.json'), cj, None)
     if v.state in ('limit', 'error'):
         raise RuntimeError(v.reason)
-    prov = provenance(req, v, store, resources if resources is not None else Resources(cores))
+    prov = provenance(req, v, store, resources)
     if 'spent' in (proof.record or {}):         # include the check in the spending
         proof = dataclasses.replace(proof, record=dict(proof.record, spent=runtime.spent_now(store)))
     rec, res = bind(req, proof, v, req.output, origin, final, prov)
@@ -549,7 +593,7 @@ def _sources_sha256():
     return _IDS['src']
 
 
-def execute(curve, req, resources, meth, route_obj=None, budget=None, checker=None, cores=None, inputs=None):
+def execute(curve, req, resources, meth, route_obj=None, budget=None, checker=None, inputs=None):
     """Run the request on its route to a published result, resuming the work folder, and return the Result.
 
     A published result is returned again, checked first if it never was; a committed witness is checked, not proved
@@ -557,32 +601,34 @@ def execute(curve, req, resources, meth, route_obj=None, budget=None, checker=No
     """
     from . import curve as cv
     with cv.analysis():
-        return _execute(curve, req, resources, meth, route_obj, budget, checker, cores, inputs)
+        return _execute(curve, req, resources, meth, route_obj, budget, checker, inputs)
 
 
-def _execute(curve, req, resources, meth, route_obj, budget, checker, cores, inputs):
+def _execute(curve, req, resources, meth, route_obj, budget, checker, inputs):
     from . import witness
     J = route_obj if route_obj is not None else folder(meth, req.output)
     store = runtime.RunStore(req.output)
-    cores = resources.cores if cores is None else cores
+    cores = resources.cores
     b = runtime.current() if budget is None else budget
     window = b.left()                       # compared with a final 'too_long' stop's
     J.precheck(curve)
     if curve is not None and curve.bad_primes is not None and not curve.composites:
         from . import curve as cv, field
         field.check_bad_primes(cv.ainvs_given(list(curve.ainvs)), [int(p) for p in curve.bad_primes])
-    from .messages import core_hours, duration, plural, shown
     runtime.say('setup', dir=shown(req.output), cores=plural(cores, 'core'),
-                limit='' if window is None or window == float('inf') else ', at most ' + duration(window),
+                limit='' if window is None else ', at most ' + duration(window),
                 budget='' if req.budget is None else ', a budget of ' + core_hours(req.budget))
     best = old = proof = None
     try:
-        with J.logging(), store.own('bound'), runtime.scope(b), runtime.metered(store):
+        with store.own('bound'), runtime.scope(b), contextlib.ExitStack() as bound:
             key = begin(store, req, meth)
+            bound.enter_context(J.logging())            # after begin: a refused request spends and logs nothing here
+            bound.enter_context(runtime.metered(store))
             J.key = key
             old = rebased(store.stored(key), req.output)
             if old and old.get('witness') and not os.path.exists(old['witness']):     # deleted: prove again
                 runtime.say('witness_missing', path=shown(old['witness']))
+                drop_result(store, key)
                 runtime.invalidate(req.output, PROOF)
                 old = None
             fin = store.info().get('final')
@@ -595,13 +641,18 @@ def _execute(curve, req, resources, meth, route_obj, budget, checker, cores, inp
             if old and not fin and old.get('run_outcome') in core.FINAL:    # past a final stop: keep its bound as best
                 best = kept(store, key, old, req)
                 old = None
+            pend = None
             if old and changed(old):        # the published witness changed: check it again
-                runtime.say('witness_changed', path=shown(old['witness']))
-                proof, sha = proof_of_record(old, meth), runtime.sha256_file(old['witness'])[0]
-                return conclude(store, key, req, proof, b, cores, checker, 'resumed', sha, None, resources)
+                pend = pending_proof(req.output, req)
+                if pend[0] is None or os.path.abspath(pend[0].witness) != os.path.abspath(old['witness']):
+                    runtime.say('witness_changed', path=shown(old['witness']))
+                    proof, sha = proof_of_record(old, meth), runtime.sha256_file(old['witness'])[0]
+                    return conclude(store, key, req, proof, b, cores, checker, 'resumed', sha, None, resources)
+                drop_result(store, key)     # re-proved since: the committed witness is checked for its own claim
+                old = None
             if old and (old.get('checked') is not None or (checker is None and not gp_usable())):
                 return done_before(old, req)
-            proof, sha = pending_proof(req.output, req)
+            proof, sha = pend or pending_proof(req.output, req)
             origin = 'resumed' if proof is not None or old else 'computed'
             if proof is None and old:
                 proof, sha = proof_of_record(old, meth), old.get('witness_sha256')
@@ -615,7 +666,7 @@ def _execute(curve, req, resources, meth, route_obj, budget, checker, cores, inp
                 if proof is None:           # another process published the result meanwhile
                     return done_before(store.stored(key), req, say=False)
                 if proof.data is not None:
-                    witness.write(proof.data, proof.witness)        # the witness's only write
+                    proof = as_written(proof, witness.write(proof.data, proof.witness))   # the witness's only write
                 sha = save_proof(req.output, req, proof)
             final = None
             if proof.final:
@@ -635,27 +686,13 @@ def _execute(curve, req, resources, meth, route_obj, budget, checker, cores, inp
 def run_folder(J, curve, resources, *, relations=None, checker=None, options=None, budget=None):
     """Build the Curve's Request for the work folder J and execute it."""
     meth = J.route
-    given = gd = None
+    given = None
     if relations is not None:
         from .sieve import relation_input
         given = relation_input(relations)
-        gd = given.digest
-    elif meth == SIEVE:
-        gd = (J.info().get('key') or {}).get('relations')
-    req = request_of(curve, meth, J.dir, gd, options, budget=resources.budget_core_hours)
+    req = request_of(curve, meth, J.dir, relations_of(J, given), options, budget=resources.budget_core_hours)
     return execute(curve, req, resources, meth, J, budget, checker,
                    inputs={'given': given} if given is not None else None)
-
-
-def rank_words(res):
-    """Return 'Rank 0', 'Rank at most 3', ... for a Result."""
-    from .messages import rank_text
-    return rank_text(res.rank_bound, res.rank_lower_bound, res.r_proved)
-
-
-def shown(path):
-    from .messages import shown as sh
-    return sh(path)
 
 
 # ---------- status: what the work folders hold
@@ -663,14 +700,19 @@ def shown(path):
 def status(root=DIR):
     """Return `rankbound status`'s rows, one per work folder of root (or root itself)."""
     if not os.path.isdir(root):
-        raise core.RankboundError(runtime.text('not_folder', folder=root))
+        raise core.Usage(runtime.text('not_folder', folder=root))
     dirs = [os.path.join(root, n) for n in sorted(os.listdir(root)) if os.path.isfile(os.path.join(root, n, 'run.json'))]
     if not dirs and os.path.isfile(os.path.join(root, 'run.json')):
         dirs = [root]
     rows = []
     for d in dirs:
         store = runtime.RunStore(d)
-        s = store.info()
+        try:
+            s = store.info()
+        except core.Damaged:                # one damaged run.json is one row
+            rows.append({'name': os.path.basename(d), 'relations': None, 'core_hours': None, 'estimate': None,
+                         'rank_bound': None, 'state': 'damaged'})
+            continue
         try:                                # do not show a result for another run
             res = store.stored(None, s) or {}
         except core.RankboundError:
@@ -679,12 +721,13 @@ def status(root=DIR):
         if (s.get('final') or {}).get('outcome') in core.FINAL:
             state = s['final']['outcome']
         elif res:
-            state = 'checked' if res.get('checked') else 'finished'
+            state = {True: 'checked', False: 'rejected'}.get(res.get('checked'), 'finished')
         elif runtime.inspect(d, PROOF, digests=False)[0] == 'valid':
             state = 'pending'
         rows.append({'name': s.get('name', ''), 'relations': s.get('relations') or 0,
                      'core_hours': s.get('core_hours') or 0.0, 'estimate': s.get('estimate'),
-                     'rank_bound': res.get('rank_bound', s.get('rank_bound')), 'state': state})
+                     'rank_bound': None if state == 'rejected' else res.get('rank_bound', s.get('rank_bound')),
+                     'state': state})
     return rows
 
 
@@ -772,7 +815,6 @@ def bound(E, *, r=None, points=None, relations=None, uncond=False, bad_primes=No
           max_hours=None, budget=None, workdir=None, compute=False, checker=None, folder_of=None, clock=None):
     """Return the Result for the curve E on `rankbound bound`'s path; see rankbound.rankbound."""
     from . import curve as cv
-    from .messages import FOLDER_WORD
     check_options(cores, max_hours, ecm_hours, relations, uncond, budget, compute)
     cv.seq(E, 'ainvs')
     if points is not None and not isinstance(points, str):
@@ -824,7 +866,6 @@ def each(ask, *, curve=None, curves=None, ids=None, mode='run', shard=None, cloc
                 yield Item(known.name, list(curve), result=known)
                 return
         if c is not None and c.source not in ('option', 'environment'):
-            from .messages import CORES_WHY, plural
             runtime.say('cores_auto', cores=plural(c.n, 'core'), why=CORES_WHY[c.source].format(total=c.total))
         preflight(ask.root, ask.checker)    # before factoring or any other work
         Es = (curves if isinstance(curves, list) else cv.from_list(curves, ids)) if curves else [curve]

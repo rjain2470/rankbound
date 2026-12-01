@@ -7,7 +7,7 @@ import copy, json, os, re, shutil, subprocess, tempfile, unittest
 from unittest import mock
 from rankbound import check as checker
 from rankbound.check import selmer
-from rankbound.check import selmer_statement
+from rankbound.check import statement as selmer_statement
 from helpers import TESTS
 
 ROOT = os.path.dirname(TESTS)
@@ -348,12 +348,12 @@ class TestCorrupted(Base):
 
     def test_parity(self):
         """A wrong w from gp, with every other check passing, is a parity mismatch (v = U)."""
-        real = checker.run_gp
+        real = checker.run_gps
 
-        def flip(body, **kw):
-            out = real(body, **kw)
-            return '\n'.join('NUM w %d' % -int(l.split()[2]) if l.startswith('NUM w ') else l for l in out.splitlines())
-        with mock.patch.object(selmer, 'run_gp', flip):
+        def flip(bodies, **kw):
+            return ['\n'.join('NUM w %d' % -int(l.split()[2]) if l.startswith('NUM w ') else l for l in out.splitlines())
+                    for out in real(bodies, **kw)]
+        with mock.patch.object(selmer, 'run_gps', flip):
             failed = self.failed(self.c0, 'parity')
         self.assertIn('parity', failed)
 

@@ -1,1 +1,2 @@
 *.gp linguist-detectable=false
+rankbound/check/* -text

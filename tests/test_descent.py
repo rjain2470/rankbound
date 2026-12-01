@@ -56,7 +56,7 @@ class TestKnown(unittest.TestCase):
   foreach([[-25, [-4, 6]], [-36, [-3, 9]], [-49, [25, 120]]], c,
     my(ai = [0, 0, 0, c[1], 0], PR = tdprimes(ai, [c[2]], [], 1000)); vrank(ai, 1, [c[2]], PR));
   E = ellinit([0, 0, 0, -25, 0]); P = [-4, 6]; Q = elladd(E, ellmul(E, P, 2), [5, 0]);
-  print(tdrank(E, x^3 - 400*x, [P, Q], primes([3, 200]))[2], " ", tdrank(E, x^3 - 400*x, [P], primes([3, 200]))[2]);
+  print(tdrank(E, x^3 - 400*x, [P, Q], primes([3, 200])), " ", tdrank(E, x^3 - 400*x, [P], primes([3, 200])));
   vrank([0, 0, 0, -25, 0], 1, [[-4, 6]], [5]);
   vrank([0, 0, 0, -25, 0], 1, [[-4, 7]], [3, 7]);
 }

@@ -34,7 +34,7 @@ def verdict(wit):
     """Return the verifier's verdict on wit (a dict), written to a temporary file."""
     d = tempfile.mkdtemp()
     try:
-        p = os.path.join(d, 'c.cert.json')
+        p = os.path.join(d, 'c.witness.json')
         witness.write(wit, p)
         return verify.check(p)['verdict']
     finally:

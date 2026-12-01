@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 
-VERSION = '3.0.0'
+VERSION = '3.1.0'
 
 
 # ---------- the errors
@@ -63,7 +63,7 @@ class Stopped(RankboundError):
 
 
 class Damaged(RankboundError):
-    """A stored file failed validation; it is rebuilt, never reused."""
+    """A stored file failed validation; it is never reused."""
 
     def __init__(self, msg, path=''):
         super().__init__(msg)
@@ -76,11 +76,11 @@ MAX_DIGITS = 4000           # numbers the verifier reads
 NUM = re.compile(r'0|-?[1-9][0-9]*')
 RAT = re.compile(r'0|-?[1-9][0-9]*(/[1-9][0-9]*)?')
 NAME = re.compile(r'[A-Za-z0-9_.-]{1,64}')
-FORMAT2 = 'rankbound-2descent-witness-1'
-FORMAT4 = 'rankbound-selmer-witness-4'
-FORMAT5 = 'rankbound-selmer-witness-5'
-FORMATS3 = ('rankbound-selmer-certificate-4', 'rankbound-selmer-certificate-3', 'rankbound-selmer-certificate-2')
-# rankbound 2's formats, whose relations can still be given
+TWO_ISOGENY = 'rankbound-2descent-witness-1'                   # the 2-isogeny witness, plain JSON
+SELMER_UNPACKED = 'rankbound-selmer-witness-4'                  # a 2-Selmer witness, its lists unpacked
+OTHER_SELMER = ('rankbound-selmer-witness-5', 'rankbound-selmer-certificate-4', 'rankbound-selmer-certificate-3',
+                'rankbound-selmer-certificate-2')
+# Selmer files that the checker rejects, whose relations can still be given
 
 
 def parity_bound(G: int, u: int, n: int, w: int) -> int:
@@ -101,7 +101,7 @@ def parity_floor(S: int, w: int) -> int:
 GRH, UNCONDITIONAL = 'GRH', 'none'                  # Request.hypothesis, in the witnesses' words
 # Result.outcome.  'stopped' is the time limit (resumable); FINAL are stops that a resume repeats unless given
 # more time, cores or budget, and they report the best checked bound, if any.
-OUTCOMES = ('completed', 'stopped', 'refused', 'failed', 'table', 'too_long', 'budget')
+OUTCOMES = ('completed', 'stopped', 'failed', 'table', 'too_long', 'budget')
 FINAL = ('too_long', 'budget')
 # Result.verification is 'accepted', 'rejected', 'unavailable' (no PARI/GP; also a table row), 'pending',
 # 'limit' (the checker stopped at its limits) or 'error'.  Result.origin is 'computed', 'resumed' or 'table'.
@@ -126,7 +126,7 @@ def outcome_json(name, outcome, *, error=None, resume=None, best=None, attempted
     best is the best checked Result so far, attempted a written but unchecked one.
     """
     return {'schema': RESULT_SCHEMA, 'name': name, 'curve': curve, 'outcome': outcome, 'rank_bound': None,
-            'hypothesis': None, 'GRH': None, 'verification': None, 'checked': None, 'witness': None,
+            'hypothesis': None, 'GRH': None, 'verification': None, 'checked': None, 'witness': None, 'record_file': None,
             'error': error, 'resume': resume, 'reason': reason, 'best': None if best is None else best.to_json(),
             'attempted': None if attempted is None else attempted.to_json()}
 
@@ -135,6 +135,11 @@ def digest(obj: Any) -> str:
     """Return the hex sha256 of obj's canonical JSON text (sorted keys, no spaces)."""
     text = json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=True)
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def torsion_list(t):
+    """Return the torsion as a list of ints, from a list or a string '2,4' or '[2, 4]'."""
+    return [int(x) for x in (t if isinstance(t, list) else str(t or '').strip('[]').split(',')) if str(x).strip()]
 
 
 def checked_of(verification):
@@ -276,7 +281,7 @@ class Result:
     grh: bool                       # whether rank_bound assumes the GRH
     method: str                     # '2-isogeny descent' or '2-Selmer group'
     statement: str
-    witness: str                    # the witness file
+    witness: Optional[str]          # the witness file; None for a curve of the table
     checked: Optional[bool]         # the checker's verdict; None without PARI/GP or for a curve of the table
     core_hours: float = 0.0
     workdir: str = ''
@@ -294,6 +299,7 @@ class Result:
     witness_sha256: Optional[str] = None
     cost: Dict = field(default_factory=dict)
     resume: Optional[str] = None
+    record_file: Optional[str] = None   # a curve of the table: the file name of its witness in the database's record
 
     def to_json(self, curve: Optional[Sequence[Union[int, str]]] = None) -> Dict[str, Any]:
         """Return the --json object of this result (RESULT_SCHEMA).
@@ -309,4 +315,4 @@ class Result:
                 'origin': self.origin, 'known': self.known, 'core_hours': self.core_hours, 'workdir': self.workdir,
                 'resume': self.resume, 'error': self.details.get('reason') if self.verification == 'rejected' else None,
                 'reason': (self.details.get('final') or {}).get('reason') if self.outcome in FINAL else None,
-                'provenance': self.details.get('provenance')}
+                'provenance': self.details.get('provenance'), 'record_file': self.record_file}

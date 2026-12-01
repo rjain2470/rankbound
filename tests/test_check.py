@@ -1,10 +1,9 @@
 """Fast tests of the checker (rankbound/check/): the statement of a witness, its independence from the prover (a copy
-of rankbound/check/ alone checks a witness), hostile or broken witnesses, the command, and rankbound 3's names
-(rankbound-*-witness-N) next to rankbound 2's (rankbound-*-witness-N)."""
+of rankbound/check/ alone checks a witness), hostile or broken witnesses, the command, and the identifiers it reads."""
 import ast, gzip, hashlib, json, os, random, shutil, subprocess, sys, tempfile, unittest
 from rankbound import check as checker
 from rankbound.check import selmer as vsel
-from rankbound.check import isogeny_statement, parity_bound, selmer_statement, statement
+from rankbound.check import parity_bound, parity_floor, statement
 from helpers import PKG, SRC, TESTS, wit0, corpus
 
 ROOT = os.path.dirname(TESTS)
@@ -13,7 +12,7 @@ MAIN = 'import sys; from rankbound.check import main; sys.exit(main(sys.argv[1:]
 
 def fails(c, d, name='t'):
     """Return the names of the failed checks of the witness dict c (written to the folder d)."""
-    path = os.path.join(d, name + '.cert.json')
+    path = os.path.join(d, name + '.witness.json')
     with open(path, 'w') as f:
         json.dump(c, f)
     v = checker.check(path)
@@ -39,21 +38,24 @@ class TestClaims(unittest.TestCase):
 
     def test_statement(self):
         F = {'u': 1, 'n': 11, 'w': -1}
-        S, s = statement(18, F, 29)
+
+        def st(G, r, source=None):
+            S = parity_bound(G, F['u'], F['n'], F['w'])
+            return S, statement(S, 'GRH', r, source)
+        S, s = st(18, 29)
         self.assertEqual(S, 29)
         self.assertEqual(s, 'Assuming the GRH, we have that rank E(Q) <= 29. As E(Q) has 29 independent rational '
                             'points, we therefore have rank E(Q) = 29.')
-        self.assertIn('(ICARM #1; not proved in this certificate)', statement(18, F, 29, 'ICARM #1')[1])
-        S, s = statement(19, F, 29)                            # S = 31 > r: an upper bound only
+        self.assertIn('(ICARM #1; not proved in this witness)', st(18, 29, 'ICARM #1')[1])
+        S, s = st(19, 29)                                      # S = 31 > r: an upper bound only
         self.assertEqual(S, 31); self.assertNotIn('rank E(Q) =', s)
-        S, s = statement(16, F, 29)                            # S = 27 < r: never "rank = r"
+        S, s = st(16, 29)                                      # S = 27 < r: never "rank = r"
         self.assertNotIn('rank E(Q) =', s); self.assertIn('CONTRADICTION', s)
-        self.assertNotIn('rank E(Q) =', statement(18, F, None)[1])
-        # rankbound 3's witnesses name themselves in the statement; rankbound 2's said "certificate"
-        self.assertEqual(selmer_statement(2, 'GRH', 2, 'X'), 'Assuming the GRH, we have that rank E(Q) <= 2. As E(Q) '
+        self.assertNotIn('rank E(Q) =', st(18, None)[1])
+        self.assertEqual(statement(2, 'GRH', 2, 'X'), 'Assuming the GRH, we have that rank E(Q) <= 2. As E(Q) '
                          'has 2 independent rational points (X; not proved in this witness), we therefore have rank E(Q) = 2.')
-        self.assertIn('(X; not proved in this certificate)', selmer_statement(2, 'none', 2, 'X', 'certificate'))
-        self.assertIn('(X; not proved in this witness)', isogeny_statement(1, -1, 1, 'X')[1])
+        self.assertIn('(X; not proved in this witness)', statement(2, 'none', 2, 'X'))
+        self.assertIn('(X; not proved in this witness)', statement(parity_floor(1, -1), 'iso', 1, 'X'))
 
 
 
@@ -205,7 +207,7 @@ class TestVerifierInput(unittest.TestCase):
         shutil.rmtree(self.d)
 
     def write(self, name, c):
-        path = os.path.join(self.d, name + '.cert.json')
+        path = os.path.join(self.d, name + '.witness.json')
         with open(path, 'w') as f:
             json.dump(c, f)
         return path
@@ -269,7 +271,7 @@ class TestVerifierInput(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertRegex(r.stdout, r' icarm0 passes in \d+ seconds?\. Rank 0 \(assuming the GRH\)\.\n')
         self.assertIn(' icarm0 fails at the check ops_in_range.\n', r.stdout)
-        self.assertTrue(r.stdout.endswith(' 1 of 2 witnesses pass. Failed: a_bad.cert.json.\n'), r.stdout)
+        self.assertTrue(r.stdout.endswith(' 1 of 2 witnesses pass. Failed: a_bad.witness.json.\n'), r.stdout)
         # without PARI/GP 2.17 or later (none on the PATH, or an older one): one line on stderr, exit status 4, no
         # verdicts
         with open(os.path.join(self.d, 'gp'), 'w') as f:
@@ -318,8 +320,8 @@ class TestBreak(unittest.TestCase):
         shutil.rmtree(self.d)
 
     def verdict(self, c, name='x', **kw):
-        """Return check() of C (a dict, or the file's text or bytes) written as NAME.cert.json."""
-        path = os.path.join(self.d, name + '.cert.json')
+        """Return check() of C (a dict, or the file's text or bytes) written as NAME.witness.json."""
+        path = os.path.join(self.d, name + '.witness.json')
         with open(path, 'wb') as f:
             f.write(c if isinstance(c, bytes) else (c if isinstance(c, str) else json.dumps(c)).encode())
         v = checker.check(path, **kw)
@@ -343,7 +345,7 @@ class TestBreak(unittest.TestCase):
         self.assertEqual(v['checker'], checker.checker_hash())
         self.assertIn('not BSD', v['hypothesis'])
         # the JSON line is the record of a check: the provenance (no host) and every check with its info
-        self.assertEqual(list(v), ['verdict', 'reason', 'witness', 'sha256', 'name', 'curve', 'rank_upper_bound',
+        self.assertEqual(list(v), ['verdict', 'reason', 'witness', 'sha256', 'sha256_uncompressed', 'name', 'curve', 'rank_upper_bound',
                                    'rank_lower_bound', 'r_proved', 'rank', 'G', 'u', 'n', 'w', 'GRH', 'method',
                                    'torsion', 'hypothesis', 'statement',
                                    'checks', 'checker', 'deploy', 'gp', 'date', 'seconds', 'rank_check'])
@@ -351,13 +353,14 @@ class TestBreak(unittest.TestCase):
         self.assertRegex(v['date'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d{4}$')
         self.assertNotEqual(v['gp'], '?')
         info = {x['check']: x['info'] for x in v['checks']}
-        self.assertIn('exact interval arithmetic', info['bdf_GB'])
-        self.assertRegex(info['relations_checked'], r'^\d+ rows recomputed \(\d+ s, 1 jobs\)$')
-        self.assertRegex(info['dimV'], r'^dim V = \d+ \(rank \d+, \d+ large columns, \d+ s\)$')
+        self.assertIn('exact interval arithmetic', info['bound'])
+        self.assertRegex(info['relations_checked'], r'^\d+ rows recomputed$')
+        self.assertRegex(info['claims'], r'^G = 0, dimV = \d+, k = \d+, U = \d+, v = \d+, dim_sel_cap_V = \d+, S_bk = 0, '
+                                         r'S = 0, w = 1$')
 
     def test_sqrt_sign(self):
         """A local point where L vanishes at PARI's square root r: the class is taken at (s, t, -r)."""
-        with open(os.path.join(os.path.dirname(__file__), 'data', 'sqrt_sign.cert.json')) as f:
+        with open(os.path.join(os.path.dirname(__file__), 'data', 'sqrt_sign.witness.json')) as f:
             v = self.verdict(f.read())
         self.assertEqual((v['verdict'], v['rank_upper_bound']), ('accepted', 1))
 
@@ -379,7 +382,7 @@ class TestBreak(unittest.TestCase):
         """Duplicate keys (a reader sees the first, json keeps the last), NaN and Infinity, deep nesting."""
         dup = self.raw.replace('"claims": {', '"claims": {"S": 5, ', 1)
         self.assertEqual(self.verdict(dup)['reason'], 'not a valid witness: the key "S" appears twice')
-        nan = self.raw.replace('"GB": %d' % self.c0['field']['GB'], '"GB": NaN', 1)
+        nan = self.raw.replace('"B": %d' % self.c0['field']['bound']['B'], '"B": NaN', 1)
         self.assertNotEqual(nan, self.raw)
         self.assertEqual(self.verdict(nan)['reason'], 'not a valid witness: NaN is not a JSON number')
         self.assertEqual(self.verdict('[' * 100000 + ']' * 100000)['verdict'], 'rejected')
@@ -400,7 +403,8 @@ class TestBreak(unittest.TestCase):
             'curve list': put(['curve'], [1, 2]), 'ainvs ints': put(['curve', 'ainvs'], [0, -1, 1, 0, 0]),
             'ainvs 4': put(['curve', 'ainvs'], ['0', '-1', '1', '0']), 'ainvs float': put(['curve', 'ainvs', 1], '-1.0'),
             'ainvs arabic digits': put(['curve', 'ainvs', 2], '١'), 'ainvs fullwidth': put(['curve', 'ainvs', 2], '１'),
-            'GB string': put(['field', 'GB'], '10'), 'GB float': put(['field', 'GB'], 10.0), 'GB bool': put(['field', 'GB'], True),
+            'B string': put(['field', 'bound', 'B'], '10'), 'B float': put(['field', 'bound', 'B'], 10.0),
+            'B bool': put(['field', 'bound', 'B'], True),
             'r bool': put(['rank_lower_bound', 'r'], False), 'r float': put(['rank_lower_bound', 'r'], 0.0),
             'r negative': lambda c: c.update(rank_lower_bound={'r': -1, 'source': 'x'}),
             'source newline': lambda c: c.update(rank_lower_bound={'r': 1, 'source': 'ICARM\nVERIFY PASS'}),
@@ -410,7 +414,7 @@ class TestBreak(unittest.TestCase):
             'op of 3': put(['ops'], [[0, 1, 2]]), 'pivot string': put(['pivots'], ['0']),
             'statement list': put(['statement'], ['x']), 'created int': put(['created'], 2026),
             'extra key': put(['note'], 'rank 40'), 'extra claim': put(['claims', 'rank'], 40),
-            'S negative': put(['claims', 'S'], -1), 'G negative': put(['claims', 'G'], -1), 'w = 0': put(['local', 'w'], 0),
+            'S negative': put(['claims', 'S'], -1), 'G negative': put(['claims', 'G'], -1), 'w = 0': put(['claims', 'w'], 0),
             'format': put(['format'], 'rankbound-selmer-certificate-1'),
             'format 3 renamed': put(['format'], 'rankbound-selmer-witness-3'),
         }
@@ -428,12 +432,12 @@ class TestBreak(unittest.TestCase):
             return lambda c: c['claims'].update(kw)
         cases = {
             'S + 1': (claims(S=S + 1), 'claims'), 'G + 1': (claims(G=self.c0['claims']['G'] + 1), 'claims'),
-            'dimV + 1': (claims(dimV=self.c0['claims']['dimV'] + 1), 'dimV'),
+            'dimV + 1': (claims(dimV=self.c0['claims']['dimV'] + 1), 'claims'),
             'statement': (lambda c: c.update(statement=c['statement'].replace('<= 0', '<= 1')), 'statement'),
-            'ns + 1': (lambda c: c['field'].update(ns=c['field']['ns'] + 1), 'ns'),
-            'GB / 2': (lambda c: c['field'].update(GB=c['field']['GB'] // 2), 'bdf_GB'),
-            'w': (lambda c: c['local'].update(w=-c['local']['w']), 'root_number'),
-            'u': (lambda c: c['local'].update(u=3 - c['local']['u']), 'bk_u'),
+            'ns + 1': (lambda c: c['field']['bound'].update(ns=c['field']['bound']['ns'] + 1), 'ns'),
+            'B / 2': (lambda c: c['field']['bound'].update(B=c['field']['bound']['B'] // 2), 'bound'),
+            'w': (lambda c: c['claims'].update(w=-c['claims']['w']), 'root_number'),
+            'u': (lambda c: c['local'].update(u=3 - c['local']['u']), 'claim_u'),
             'dK': (lambda c: c['field'].update(dK=str(4 * int(c['field']['dK']))), 'maximal_order'),
             'bad prime': (lambda c: c['curve'].update(bad_primes=['13']), 'disc_factored'),
             # a good prime among the bad ones (11a3: disc -11) has v_p = 0; a repeat doubles the product
@@ -455,7 +459,7 @@ class TestBreak(unittest.TestCase):
         v = self.verdict(self.changed(cases['relation primes'][0]), 'w')
         self.assertRegex(v['reason'], r'^failed check: rejected: relation \d+ does not factor as claimed$')
         lines = []
-        checker.check(os.path.join(self.d, 'w.cert.json'), log=lines.append)
+        checker.check(os.path.join(self.d, 'w.witness.json'), log=lines.append)
         self.assertRegex(lines[-1], r'^icarm0 fails at the check rejected\. Relation \d+ does not factor as claimed\.$')
         self.assertEqual(self.verdict(self.changed(cases['S + 1'][0]))['reason'], 'failed check: claims')
 
@@ -503,18 +507,18 @@ class TestBreak(unittest.TestCase):
             self.assertEqual((v['verdict'], [x['check'] for x in v['checks']]), ('rejected', ['format']), v['reason'])
 
     def test_limits(self):
-        """Over the size or time limit, GB above Bach's bound, a huge prime of the points or a huge number: 'limit',
+        """Over the size or time limit, B above Bach's bound, a huge prime of the points or a huge number: 'limit',
         not checked (and quickly)."""
         v = self.verdict(self.c0, max_mb=1e-4)
-        self.assertEqual((v['verdict'], v['reason']), ('limit', 'x.cert.json was not checked, because it is larger than '
-                                                                 '0.0001 MB, the limit set by --max-mb.'))
+        self.assertEqual((v['verdict'], v['reason']), ('limit', 'x.witness.json was not checked, because it is larger '
+                                                                 'than 0.0001 MB, the limit set by --max-mb.'))
         self.assertIsNone(v['sha256'])
         v = self.verdict(self.c0, max_seconds=0.01)
-        self.assertEqual((v['verdict'], v['reason']), ('limit', 'x.cert.json was not checked within 0 seconds, the limit '
-                                                                 'set by --max-seconds.'))
-        self.assertRegex(self.verdict(self.changed(lambda c: c['field'].update(GB=10 ** 30)))['reason'],
-                         r"^x\.cert\.json was not checked, because it asks for GB = %d, above Bach's bound \d+\.$" % 10 ** 30)
-        for what, f in {'GB': lambda c: c['field'].update(GB=10 ** 30),
+        self.assertEqual((v['verdict'], v['reason']), ('limit', 'x.witness.json was not checked within 0 seconds, the '
+                                                                 'limit set by --max-seconds.'))
+        self.assertRegex(self.verdict(self.changed(lambda c: c['field']['bound'].update(B=10 ** 30)))['reason'],
+                         r"^x\.witness\.json was not checked, because it asks for B = %d, above Bach's bound \d+\.$" % 10 ** 30)
+        for what, f in {'B': lambda c: c['field']['bound'].update(B=10 ** 30),
                         'prime': lambda c: c.update(rank_lower_bound={'r': 1, 'points': [['1', '2']], 'primes': [2 ** 64 + 13]}),
                         'digits': lambda c: c['curve']['ainvs'].__setitem__(4, '9' * 5000),
                         'relation': lambda c: c['relations'].append('1,1:' + 'f' * 5000)}.items():
@@ -524,15 +528,15 @@ class TestBreak(unittest.TestCase):
 
     def test_errors(self):
         """No file, a folder, gp missing: 'error' (the check could not run), not a verdict on a witness."""
-        for path in (os.path.join(self.d, 'none.cert.json'), self.d):
+        for path in (os.path.join(self.d, 'none.witness.json'), self.d):
             v = checker.check(path)
             self.assertEqual(v['verdict'], 'error', path); self.assertIn('Error', v['reason'])
-        p = os.path.join(self.d, 'x.cert.json')
+        p = os.path.join(self.d, 'x.witness.json')
         with open(p, 'w') as f:
             f.write(self.raw)
         v = checker.check(p, gp=os.path.join(self.d, 'no-gp'))
         self.assertEqual(v['verdict'], 'error')
-        self.assertEqual(v['reason'], 'x.cert.json was not checked, because the checker could not run. ' + checker.NO_GP)
+        self.assertEqual(v['reason'], 'x.witness.json was not checked, because the checker could not run. ' + checker.NO_GP)
         self.assertEqual(v['gp'], '?')
         self.assertRaises(ValueError, checker.verify, p, cores=0)
 
@@ -542,7 +546,7 @@ class TestBreak(unittest.TestCase):
         (limit, without reading it all)."""
         good = os.path.join(self.d, 'w[1]', 'icarm0')
         os.makedirs(good)
-        with open(os.path.join(good, 'icarm0.cert.json'), 'w') as f:
+        with open(os.path.join(good, 'icarm0.witness.json'), 'w') as f:
             f.write(self.raw)
         def run(*args):
             return subprocess.run([sys.executable, '-c', MAIN] + list(args), cwd=ROOT, capture_output=True, text=True,
@@ -563,14 +567,14 @@ class TestBreak(unittest.TestCase):
         self.assertEqual(checker._ainvs(' [0, -1, 1, 0, 0] '), [0, -1, 1, 0, 0])
         for bad in ('0,-1,1,0', '0,\uff11', '1_0,1', '+1,1', '0,-0'):
             self.assertRaises(Exception, checker._ainvs, bad)
-        w = os.path.join(good, 'icarm0.cert.json')
+        w = os.path.join(good, 'icarm0.witness.json')
         r = run('--json', '--curve', '[0, -1, 1, 0, 0]', w)
         self.assertEqual((r.returncode, json.loads(r.stdout)['verdict']), (0, 'accepted'))
         v = self.verdict({'curves': []})
         self.assertEqual(v['reason'], 'not a valid witness: ' + checker.NOT_WITNESS)
         lines = []
-        checker.check(os.path.join(self.d, 'x.cert.json'), log=lines.append)
-        self.assertEqual(lines[-1], 'x.cert.json is not a rankbound witness (no known "format").')
+        checker.check(os.path.join(self.d, 'x.witness.json'), log=lines.append)
+        self.assertEqual(lines[-1], 'x.witness.json is not a rankbound witness (no known "format").')
         bomb = os.path.join(self.d, 'bomb.witness.json.gz')
         with gzip.open(bomb, 'wb') as f:
             for _ in range(200):
@@ -594,8 +598,8 @@ class TestBreak(unittest.TestCase):
         """rankbound check --json: one JSON object per line and nothing else; the exit status of the worst verdict;
         usage errors (no witness, --curve with two, --cores 0, a malformed --curve) exit 2 without a traceback; a FILE
         that does not exist or cannot be opened: one line on stderr, exit 2, nothing checked (a malformed one fails)."""
-        good = os.path.join(self.d, 'icarm0.cert.json')
-        bad = os.path.join(self.d, 'bad.cert.json')
+        good = os.path.join(self.d, 'icarm0.witness.json')
+        bad = os.path.join(self.d, 'bad.witness.json')
         with open(good, 'w') as f:
             f.write(self.raw)
         with open(bad, 'w') as f:
@@ -618,11 +622,11 @@ class TestBreak(unittest.TestCase):
         self.assertIn(' icarm0 fails at the check curve. It is not a witness for the curve 0,-1,1,-929,-10595.\n', r.stdout)
         r = run(bad)
         self.assertEqual(r.returncode, 1)
-        self.assertIn(' bad.cert.json fails at the check format. It is not valid JSON at line ', r.stdout)
+        self.assertIn(' bad.witness.json fails at the check format. It is not valid JSON at line ', r.stdout)
         r = run('--max-mb', '0.0001', good)
         self.assertEqual(r.returncode, 3)
-        self.assertTrue(r.stdout.endswith(' icarm0.cert.json was not checked, because it is larger than 0.0001 MB, the '
-                                          'limit set by --max-mb.\n'), r.stdout)
+        self.assertTrue(r.stdout.endswith(' icarm0.witness.json was not checked, because it is larger than 0.0001 MB, '
+                                          'the limit set by --max-mb.\n'), r.stdout)
         for args in ([os.path.join(self.d, 'empty')], ['--curve', '0,-1,1,0,0', good, bad], ['--cores', '0', good],
                      ['--curve', '0,-1,1,0', good], ['--curve', '0,-1,1,0,x', good], ['--max-seconds', 'nan', good]):
             if args[0].endswith('empty'):
@@ -630,12 +634,12 @@ class TestBreak(unittest.TestCase):
             r = run(*args)
             self.assertEqual(r.returncode, 2, (args, r.stdout, r.stderr))
             self.assertNotIn('Traceback', r.stderr)
-        none = os.path.join(self.d, 'none.cert.json')
+        none = os.path.join(self.d, 'none.witness.json')
         for args in ([none], ['--json', good, none], [good, os.path.join(self.d, 'nofolder')]):
             r = run(*args)
             self.assertEqual((r.returncode, r.stdout, r.stderr), (2, '', 'The file %s cannot be read (No such file or '
                                                                    'directory).\n' % args[-1]), args)
-        locked = os.path.join(self.d, 'locked.cert.json')
+        locked = os.path.join(self.d, 'locked.witness.json')
         with open(locked, 'w') as f:
             f.write(self.raw)
         os.chmod(locked, 0)
@@ -648,57 +652,79 @@ class TestBreak(unittest.TestCase):
             os.chmod(locked, 0o644)
 
 
-KEYS_REQUIRED = [k for k in vsel.SPEC3 if not k.endswith('?')]
+KEYS_REQUIRED = [k for k in vsel.SPEC if not k.endswith('?')]
 
 
-class TestFormats(unittest.TestCase):
-    """Class group witnesses: format 3 records torsion and GRH "yes" (checked); format 2 (without them) is still
-    accepted."""
+class TestTorsion(unittest.TestCase):
+    """A Selmer witness records the torsion, checked; E(Q)[2] = 0, so an even invariant is malformed."""
 
-    def test_formats(self):
+    def test_torsion(self):
         with open(wit0()) as f:
-            c3 = json.load(f)
-        self.assertEqual((c3['format'], c3['torsion'], c3['GRH']), ('rankbound-selmer-certificate-3', [5], 'yes'))
+            c = json.load(f)
+        self.assertEqual((c['format'], c['torsion'], c['hypothesis']), ('rankbound-selmer-witness-4', [5], 'GRH'))
         with tempfile.TemporaryDirectory() as d:
-            c2 = {k: v for k, v in c3.items() if k not in ('torsion', 'GRH')}
-            c2['format'] = 'rankbound-selmer-certificate-2'
-            self.assertEqual(fails(c2, d), [])
-            path = os.path.join(d, 't.cert.json')
-            v = checker.check(path)
-            self.assertEqual((v['GRH'], v['torsion'], v['method']), ('yes', None, 'class group'))
-            self.assertEqual(fails(dict(c3, torsion=[3]), d), ['torsion'])
-            self.assertEqual(fails(dict(c3, GRH='no'), d), ['GRH'])
-            self.assertEqual(fails(dict(c3, torsion=[2]), d), ['format'])        # E(Q)[2] = 0 here
-            self.assertEqual(fails(dict(c2, torsion=[5], GRH='yes'), d), ['format'])
+            self.assertEqual(fails(c, d), [])
+            self.assertEqual(fails(dict(c, torsion=[3]), d), ['torsion'])
+            self.assertEqual(fails(dict(c, torsion=[2]), d), ['format'])
 
 
-class TestNames(unittest.TestCase):
-    """rankbound 3's witnesses (tests/data/*.witness.json: corpus witnesses with the format strings
-    rankbound-selmer-witness-4 and rankbound-2descent-witness-1) pass as their rankbound 2 twins do, with the same
-    bound; a statement citing r names the format's own word ("witness" or "certificate"), and the other word fails."""
+def packed(c):
+    """Return the Selmer witness c with unpacked lists, its lists packed as a Selmer witness's are."""
+    def deltas(xs):
+        return [x - y for x, y in zip(xs, [0] + xs[:-1])]
+    c = dict(c, ops=[x for o in c['ops'] for x in o], pivots=deltas(sorted(set(c['pivots']))),
+             elements=[deltas(sorted(e)) for e in c['elements']])
+    if 'pivots_s' in c:
+        c['pivots_s'] = deltas(sorted(set(c['pivots_s']) - set(c['pivots'])))
+        c.pop('ops_s')                  # equal to ops in 37a1's witness
+    return c
+
+
+class TestIdentifiers(unittest.TestCase):
+    """The witnesses of tests/data/*.witness.json pass with their bounds, the corpus's witnesses of the same name are
+    the same; a witness under any other identifier, though of the layout that identifier names, is rejected at the
+    check format; a statement citing r says "witness"."""
     NEW = {'37a1': 1, '571a1': 0, 'n113': 0, '37a1_cited': 1}
+    CURRENT = 'rankbound-2descent-witness-1, rankbound-selmer-witness-6, rankbound-selmer-witness-4'
 
-    def test_new_names(self):
+    def test_current(self):
         C = corpus()
-        with tempfile.TemporaryDirectory() as d:
-            for name, S in self.NEW.items():
-                path = os.path.join(TESTS, 'data', name + '.witness.json')
-                v = checker.check(path)
-                self.assertEqual((v['verdict'], v['rank_upper_bound']), ('accepted', S), (name, v['reason']))
+        for name, S in self.NEW.items():
+            path = os.path.join(TESTS, 'data', name + '.witness.json')
+            v = checker.check(path)
+            self.assertEqual((v['verdict'], v['rank_upper_bound']), ('accepted', S), (name, v['reason']))
+            if name in C:
                 with open(path) as f:
-                    c = json.load(f)
-                self.assertIn('-witness-', c['format'])
-                if name in C:           # the same witness under rankbound 2's name
-                    self.assertEqual(dict(c, format=c['format'].replace('-witness-', '-certificate-')), C[name][1])
-                    self.assertEqual(fails(C[name][1], d, 'old'), [])
+                    self.assertEqual(json.load(f), C[name][1], name)
+
+    def test_others(self):
+        def load(name):
+            with open(os.path.join(TESTS, 'data', name)) as f:
+                return json.load(f)
+        w4, iso, f3 = load('37a1.witness.json'), load('n113.witness.json'), load('icarm0.f3.cert.json')
+        f2 = {k: v for k, v in f3.items() if k not in ('torsion', 'GRH')}
+        self.assertEqual(f3['format'], 'rankbound-selmer-certificate-3')
+        others = {'rankbound-selmer-certificate-4': w4, 'rankbound-selmer-witness-5': packed(w4),
+                  'rankbound-2descent-certificate-1': iso, 'rankbound-selmer-certificate-3': f3,
+                  'rankbound-selmer-certificate-2': f2, 'rankbound-selmer-witness-7': w4, 'rankbound-2descent-witness-2': iso}
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(fails(dict(packed(w4), format='rankbound-selmer-witness-6'), d), ['format'])
+            for fmt, c in others.items():
+                path = os.path.join(d, 'o.witness.json')
+                with open(path, 'w') as f:
+                    json.dump(dict(c, format=fmt), f)
+                v = checker.check(path)
+                self.assertEqual([(x['check'], x['ok']) for x in v['checks']], [('format', False)], fmt)
+                self.assertEqual(v['reason'], 'not a valid witness: its format "%s" is not %s' % (fmt, self.CURRENT))
+
+    def test_word(self):
+        with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(TESTS, 'data', '37a1_cited.witness.json')) as f:
                 c = json.load(f)
             self.assertIn('not proved in this witness', c['statement'])
-            old = dict(c, format='rankbound-selmer-certificate-4')
-            self.assertEqual(fails(old, d), ['statement'])              # rankbound 2's word is "certificate"
-            old['statement'] = c['statement'].replace('this witness', 'this certificate')
-            self.assertEqual(fails(old, d), [])
-            self.assertEqual(fails(dict(old, format=c['format']), d), ['statement'])
+            self.assertEqual(fails(c, d), [])
+            self.assertEqual(fails(dict(c, statement=c['statement'].replace('this witness', 'this certificate')), d),
+                             ['statement'])
 
 
 if __name__ == '__main__':

@@ -3,17 +3,15 @@
 \\   1. shared: the output line, the curve, the rank lower bound from points (vchk, vcurve, vtors, vrootno, vrank)
 \\   2. the Cassels-Tate pairing on Sel_2(E) by binary quartics, for both families of witnesses (tdvct)
 \\   3. curves with a rational point of order 2: the 2-isogeny descent (tdverify)
-\\   4. curves with E(Q)[2] = 0: the field and its bound (vfield, v4field), the relations (ckrels), the local data and
+\\   4. curves with E(Q)[2] = 0: the field and its bound (v4field), the relations (ckrels), the local data and
 \\      the classes (v4main), the Cassels-Tate section (v4ct)
 
 \\ ==================== 1. shared
 
 vchk(name, ok, info = "") = print("CHK ", name, " ", if(ok, 1, 0), " ", info);
-
 \\ Stop after a failed check when what follows would work on unconfirmed data (such as a B capped by a claimed d_K);
 \\ the checks not printed then fail (need, in the Python).
 vhalt() = print("HALT"); quit(0);
-
 \\ Check the curve: P are the primes of the minimal discriminant, proved prime, and mm is the minimal model of ai.
 \\ Return the minimal model, with P in PARI's prime table.  That each p divides disc(ai) is tested before APRCL.
 vcurve(ai, P, mm) =
@@ -28,10 +26,9 @@ vcurve(ai, P, mm) =
        && #select(p -> D % p, P) == 0, "the bad primes are exactly the primes of the minimal discriminant");
   E;
 }
-
-\\ ai any model
+\\ the 2-division cubic of the model E, in X = 4x: W(X) = 16 (4x^3 + b2 x^2 + 2 b4 x + b6)
+vW(E) = x^3 + E.b2*x^2 + 8*E.b4*x + 16*E.b6;
 vtors(ai, tor) = my(t = elltors(ellinit(ai))[2]); vchk("torsion", t == tor, Str("E(Q)_tors = ", t));
-
 vrootno(E, wc) = my(w = ellrootno(E)); vchk("root_number", w == wc, Str("w = ", w)); w;
 
 \\ ---------- the rank lower bound: r points independent in E(Q)/2E(Q)
@@ -41,7 +38,6 @@ vrootno(E, wc) = my(w = ellrootno(E)); vchk("root_number", w == wc, Str("w = ", 
 
 \\ the roots in [0, p) of H mod p (H mod p != 0)
 tdroots(H, p) = apply(lift, Vec(polrootsmod(H, p)));
-
 \\ chi_{p, eps}(P); E any integral model, T its cubic, P a point of E or [0]
 tdchi(E, T, P, p, eps) =
 {
@@ -53,7 +49,6 @@ tdchi(E, T, P, p, eps) =
   if(k == 0, k = kronecker(lift(Mod(subst(deriv(T), x, eps), p)), p));
   k == -1;
 }
-
 \\ one row per point of PTS, one column per p in PR and root of T mod p
 tdchars(E, T, PTS, PR) =
 {
@@ -61,18 +56,12 @@ tdchars(E, T, PTS, PR) =
   foreach(PR, p, foreach(tdroots(T, p), eps, listput(cols, vector(#PTS, i, tdchi(E, T, PTS[i], p, eps))~)));
   if(#cols == 0, matrix(#PTS, 0), Mat(Vec(cols)));
 }
-
-\\ [the torsion generators of E (elltors) followed by PTS, the F_2-rank of their characters at PR]
-tdrank(E, T, PTS, PR) =
-{
-  my(R = concat(elltors(E)[3], PTS), M = tdchars(E, T, R, PR));
-  [R, if(#M, matrank(Mod(M, 2)), 0)];
-}
-
+\\ the F_2-rank of the characters at PR of the torsion generators of E (elltors) and PTS
+tdrank(E, T, PTS, PR) = my(M = tdchars(E, T, concat(elltors(E)[3], PTS), PR)); if(#M, matrank(Mod(M, 2)), 0);
 \\ Check r points PTS on the model ai, with the characters at the distinct odd good primes PR.
 vrank(ai, r, PTS, PR) =
 {
-  my(E = ellinit(ai), T = x^3 + E.b2*x^2 + 8*E.b4*x + 16*E.b6, ok);
+  my(E = ellinit(ai), T = vW(E), ok);
   ok = #PTS == r && #Set(PR) == #PR;
   for(i = 1, #PTS, ok = ok && ellisoncurve(E, PTS[i]));
   \\ r = 1 without primes (a cyclic cubic field): nP != O for n <= 12, so P has infinite order by Mazur's bound
@@ -80,7 +69,6 @@ vrank(ai, r, PTS, PR) =
     return(vchk("rank_lower_bound", ok && prod(n = 1, 12, ellmul(E, PTS[1], n) != [0]), "1 point of infinite order")));
   if(polisirreducible(T), vrank2(E, r, PTS, PR, ok), vrankiso(E, T, r, PTS, PR, ok));
 }
-
 vrank2(E, r, PTS, PR, ok) =
 {
   my(rows = []);
@@ -91,39 +79,30 @@ vrank2(E, r, PTS, PR, ok) =
     rows = concat(rows, [row]));
   vchk("rank_lower_bound", ok && (r == 0 || (#rows && matrank(Mod(matconcat(rows~), 2)) == r)), Str(r, " points, 2-signatures at ", #PR, " primes"));
 }
-
 vrankiso(E, T, r, PTS, PR, ok) =
 {
   my(k = #elltors(E)[3]);
   foreach(PR, p, ok = ok && isprime(p) && p >= 3 && E.disc % p);
-  vchk("rank_lower_bound", ok && (r == 0 || tdrank(E, T, PTS, PR)[2] == k + r),
+  vchk("rank_lower_bound", ok && (r == 0 || tdrank(E, T, PTS, PR) == k + r),
        Str(r, " points and ", k, " torsion generators, characters at ", #PR, " primes"));
 }
 
 \\ ==================== 2. the Cassels-Tate pairing on Sel_2(E) by binary quartics, for every curve E/Q
 \\ Fisher's formula for the pairing [Fis22, Thm. 3.1, Remark 3.3].  g = [a, b, c, d, e] is
 \\ a x^4 + b x^3 z + ... + e z^4, with I = c4 and J = 2 c6 of the minimal model; ph is the variable of L.  As
-\\ disc(g) = 2^12 disc E, the places are tdplaces(S) and the witness's extra primes of g2(1, 0) and content(gamma1).
+\\ disc(g) = 2^8 disc E, the places are tdplaces(S) and the witness's extra primes of g2(1, 0) and content(gamma1).
 
 \\ the places that can contribute: 0 (R), the primes of S (2 among them), and 3, 5, 7
 tdplaces(S) = concat([0], setunion(S, [3, 5, 7]));
-
 \\ 1 if the integer n != 0 has all its prime factors in S
 tdsunit(n, S) = my(m = abs(n)); if(!m, return(0)); foreach(S, p, m /= p^valuation(m, p)); m == 1;
-
-\\ the invariants of the quartic g
 tdI(g) = 12 * g[1] * g[5] - 3 * g[2] * g[4] + g[3]^2;
 tdJ(g) = 72 * g[1] * g[3] * g[5] - 27 * g[1] * g[4]^2 - 27 * g[2]^2 * g[5] + 9 * g[2] * g[3] * g[4] - 2 * g[3]^3;
-
 \\ the variable of L, below every other
 tdph = varlower("tdph");
-
-\\ the cubic ph^3 - 3 I ph + J of L
 tdcubic(I, J) = tdph^3 - 3 * I * tdph + J;
-
 \\ z(g) in L = Q[ph]/F
 tdz(g, F) = Mod((4 * g[1] * tdph + 3 * g[2]^2 - 8 * g[1] * g[3]) / 3, F);
-
 \\ H(x, z) = (1/12) d^2 G/dx^2 + (2/9)(I - ph^2) z^2, G = (4 ph g + h)/3 (h the Hessian), as its coefficients of
 \\ x^2, x z, z^2 in L
 tdH(g, I, F) =
@@ -133,21 +112,15 @@ tdH(g, I, F) =
   G = vector(5, k, Mod((4 * tdph * g[k] + h[k]) / 3, F));
   [G[1], G[2] / 2, G[3] / 6 + Mod(2 / 9 * (I - tdph^2), F)];
 }
-
-\\ the element m0 + m1 ph + m2 ph^2 of L, m = [m0, m1, m2]
 tdL(m, F) = Mod(m[1] + m[2] * tdph + m[3] * tdph^2, F);
-
 \\ gamma1 of (g1, g2, g3, m): the ph^2-coefficients of (z(g2) z(g3)/m) H1, a binary quadratic form [x^2, xz, z^2]
 tdgamma(g1, g2, g3, m, I, F) =
 {
   my(c = tdz(g2, F) * tdz(g3, F) / tdL(m, F));
   apply(h -> polcoef(lift(c * h), 2, tdph), tdH(g1, I, F));
 }
-
-\\ g(s, t) for the quartic g; f(s, t) for the quadratic form f
 tdq4(g, s, t) = sum(k = 1, 5, g[k] * s^(5 - k) * t^(k - 1));
 tdq2(f, s, t) = f[1] * s^2 + f[2] * s * t + f[3] * t^2;
-
 \\ 1 if the rational v is a nonzero square in Q_p (p = 0: R)
 tdissq(v, p) =
 {
@@ -157,13 +130,10 @@ tdissq(v, p) =
   k = valuation(v, p); v /= p^k;
   if(k % 2, 0, p == 2, lift(Mod(v, 8)) == 1, kronecker(lift(Mod(v, p)), p) == 1);
 }
-
 \\ 1 if g is a quartic with invariants I, J, integral if integral = 1 (a g1 must be, as its places come from disc(g1))
 tdquartic_ok(g, I, J, integral) = #g == 5 && tdI(g) == I && tdJ(g) == J && (!integral || denominator(g) == 1);
-
 \\ 1 if the points Pts[k] show g locally soluble at the places V[k]
 tdels(g, V, Pts) = #Pts == #V && #select(k -> !tdissq(tdq4(g, Pts[k][1], Pts[k][2]), V[k]), [1..#V]) == 0;
-
 \\ <[g1], [g2]>_CT as 0 or 1, or -1 if a check fails.  The extra primes X must be strictly increasing, as a repeated
 \\ prime would count its symbol twice; Pts[k] is a point of g1 at the k-th place of V u X.
 tdctpair(g1, g2, g3, m, I, F, S, X, Pts) =
@@ -183,7 +153,6 @@ tdctpair(g1, g2, g3, m, I, F, S, X, Pts) =
   foreach(X, p, if(!isprime(p), return(-1)));
   e % 2;
 }
-
 \\ Return the rank of the pairing matrix of the quartics Q (points Loc), or -1 if a check fails.  Pairs: [i, j, g_ij,
 \\ m_ij, points of g_ij, extra primes, points] for every i < j.
 tdvct(mm, S, Q, Loc, Pairs) =
@@ -212,8 +181,7 @@ tdvct(mm, S, Q, Loc, Pairs) =
 \\ [E, T, the integer roots of T, sorted] for the minimal model E of ai (for the tests).  The prime table is cleared
 \\ first so that long loops stay fast.
 tdmodel(ai, P) = removeprimes(addprimes()); addprimes(P); tdmodelE(ellminimalmodel(ellinit(ai)));
-tdmodelE(E) = my(T = x^3 + E.b2*x^2 + 8*E.b4*x + 16*E.b6); [E, T, vecsort(Vec(nfroots(, T)))];
-
+tdmodelE(E) = my(T = vW(E)); [E, T, vecsort(Vec(nfroots(, T)))];
 \\ [a, b] with T(X + e) = X (X^2 + a X + b), e a root of T
 tdab(T, e) =
 {
@@ -221,17 +189,14 @@ tdab(T, e) =
   if(V[4], error("tdab: ", e, " is not a root of T"));
   [V[2], V[3]];
 }
-
 tdisog(ab) = [-2 * ab[1], ab[1]^2 - 4 * ab[2]];
 
 \\ ---------- square classes
 
 \\ the least quadratic non-residue mod the odd prime p
 tdeps(p) = my(e = 2); while(kronecker(e, p) != -1, e++); e;
-
 \\ the F_2-basis of Q_v*/Q_v*^2: -1 for R (v = 0); -1, 5, 2 for Q_2; eps, p for odd p
 tdbasis(p) = if(p == 0, [-1], p == 2, [-1, 5, 2], [tdeps(p), p]);
-
 \\ the coordinates of the class of d != 0 at v; at p = 2, u = d / 2^v(d) is (-1)^i 5^k mod 8 (1 -> 00, 3 -> 11,
 \\ 5 -> 01, 7 -> 10)
 tdloc(d, p) =
@@ -242,7 +207,6 @@ tdloc(d, p) =
   if(p == 2, u = lift(Mod(u, 8)); return([u % 4 == 3, u == 3 || u == 5, v % 2]));
   [kronecker(lift(Mod(u, p)), p) == -1, v % 2];
 }
-
 tdrep(c, p) = my(bs = tdbasis(p)); prod(i = 1, #bs, bs[i]^c[i]);
 
 \\ ---------- local solubility of y^2 = g(u, v), g a binary quartic over Z_p
@@ -251,7 +215,6 @@ tdrep(c, p) = my(bs = tdbasis(p)); prod(i = 1, #bs, bs[i]^c[i]);
 \\ value has a fixed valuation and unit class, and near a simple root the polynomial becomes linear with unit slope.
 
 TDENUM = 64;    \\ below this prime, tdsquare tries every residue
-
 \\ 1 if H(s) is a nonzero square mod p for some s (p odd, H mod p != 0).  For p >= TDENUM >= 17 and deg H <= 4,
 \\ H = c h^2 q mod p, q squarefree: if deg q >= 1, Weil's bound |sum_s (c q(s) / p)| <= (deg q - 1) sqrt(p) [Lidl and
 \\ Niederreiter, Thm. 5.41] leaves more nonzero square values than roots of h; else c must be a square.
@@ -266,7 +229,6 @@ tdsquare(H, p) =
   for(i = 1, #F~, if(F[i, 2] % 2, return(1)));
   kronecker(lift(pollead(h)), p) == 1;
 }
-
 \\ The children H(r + p x) of one node H, ending in "square" if a square was found.  With c = v_p(content): c >= 2,
 \\ H / p^2 has the same squares; c = 1, a square needs H(s)/p = 0 mod p; c = 0, p odd, a unit square mod p lifts
 \\ (Hensel); c = 0, p = 2, an odd H(s0) is a square iff 1 mod 8, so only the classes with H(s0) even are refined.
@@ -285,7 +247,6 @@ tdzpnode(H, p) =
   for(i = 1, #R, listput(L, subst(H, x, R[i] + p * x)));
   L;
 }
-
 \\ 1 if H(s) is a square in Q_p (0 included) for some s in Z_p; H nonzero, separable.  An explicit stack, as the depth
 \\ grows with the valuations beyond GP's recursion limit.
 tdzp(H, p) =
@@ -298,13 +259,11 @@ tdzp(H, p) =
     listput(N, tdzpnode(y, p)); listput(I, 0));
   0;
 }
-
 \\ 1 if y^2 = g(u, v) has a Q_p-point with (u, v) != (0, 0), g = [g4, g3, g2, g1, g0] integral, separable
 tdquartic(g, p) =
 {
   tdzp(Pol(g), p) || tdzp(subst(Polrev(g), x, p * x), p);
 }
-
 \\ 1 if w^2 = d u^4 + A u^2 v^2 + (B/d) v^4 has a point over Q_v (p = 0: R).  Over R with d < 0 it needs
 \\ z^2 + A z + B <= 0 for some z <= 0; over Q_p the quartic is scaled by d^2 to be integral.
 tdqp(A, B, d, p) =
@@ -324,11 +283,8 @@ tdW(A, B, p) =
   foreach(W, u, foreach(W, v, if(!setsearch(W, (u + v) % 2), error("tdW: W_", p, " is not a group"))));
   W;
 }
-
 tdimages(A, B, S) = vector(#S + 1, i, my(p = if(i == 1, 0, S[i - 1])); [p, tdW(A, B, p)]);
-
 tdgens(S) = concat([-1], S);
-
 \\ the coordinates of d in Q(S, 2), or the integer 0 if d = 0 or a prime outside S divides d
 tdclass(d, S) =
 {
@@ -338,11 +294,10 @@ tdclass(d, S) =
   for(i = 1, #S, my(v = valuation(m, S[i])); c[i + 1] = v % 2; m /= S[i]^v);
   if(m != 1, 0, c);
 }
-
 \\ a basis of Sel(A, B) as signed squarefree integers: d with phi(loc_v(d)) = 0 for every form phi vanishing on W_v
 tdselmer(S, Ws) =
 {
-  my(G = tdgens(S), cols = List(), M, K);
+  my(G = tdgens(S), cols = List(), K);
   foreach(Ws, pw, my(p = pw[1], W = pw[2], L, F);
     L = matrix(#G, #tdbasis(p), i, j, tdloc(G[i], p)[j]);
     F = lift(matker(Mod(matrix(#W, #tdbasis(p), i, j, W[i][j]), 2)));
@@ -350,7 +305,6 @@ tdselmer(S, Ws) =
   K = if(#cols, lift(matker(Mod(Mat(Vec(cols))~, 2))), matid(#G));
   vector(#K, k, prod(i = 1, #G, G[i]^K[i, k]));
 }
-
 \\ 1 if W_v(a, b) and W_v(a', b') are orthogonal complements under the Hilbert symbol at each place (Tate duality)
 tddual(Ws, Ws2) =
 {
@@ -359,7 +313,6 @@ tddual(Ws, Ws2) =
     foreach(W, u, foreach(W2, v, if(hilbert(tdrep(u, p), tdrep(v, p), p) != 1, return(0)))));
   1;
 }
-
 \\ [e, a, b, Sel(a, b), Sel(a', b'), s, s', s + s' - 2, duality, b and b' in the Selmer groups] for the root e
 tdisogeny(T, e, S) =
 {
@@ -368,26 +321,11 @@ tdisogeny(T, e, S) =
   [e, ab[1], ab[2], s1, s2, #s1, #s2, #s1 + #s2 - 2, tddual(W, W2),
    tdinspan(ab[2], s1, S) && tdinspan(ab2[2], s2, S)];
 }
-
-\\ 1 if d is in the span of V in Q(S, 2)
-tdinspan(d, V, S) =
-{
-  my(c = tdclass(d, S), M);
-  if(type(c) == "t_INT", return(0));
-  if(#V == 0, return(c == 0 * c));
-  M = Mat(apply(v -> tdclass(v, S)~, V));
-  matrank(Mod(matconcat([M, c~]), 2)) == matrank(Mod(M, 2));
-}
-
-\\ 1 if V is independent in Q(S, 2) with the span of V0
-tdsamespan(V, V0, S) =
-{
-  my(C = apply(v -> tdclass(v, S), V), M, M0);
-  if(#V != #V0 || #select(c -> type(c) == "t_INT", C), return(0));
-  if(#V == 0, return(1));
-  M = Mat(apply(c -> c~, C)); M0 = Mat(apply(v -> tdclass(v, S)~, V0));
-  matrank(Mod(M, 2)) == #V && matrank(Mod(matconcat([M, M0]), 2)) == #V;
-}
+\\ the F_2-rank of the classes of V in Q(S, 2), or -1 if one is 0 or not an S-unit
+tdrk(V, S) = my(C = apply(v -> tdclass(v, S), V)); if(#select(c -> type(c) == "t_INT", C), -1, !#V, 0, matrank(Mod(Mat(apply(c -> c~, C)), 2)));
+\\ 1 if d is in the span of V in Q(S, 2); 1 if V is independent in Q(S, 2) with the span of V0
+tdinspan(d, V, S) = my(r = tdrk(V, S)); r >= 0 && tdrk(concat(V, [d]), S) == r;
+tdsamespan(V, V0, S) = #V == #V0 && tdrk(V, S) == #V && tdrk(concat(V, V0), S) == #V;
 
 \\ ---------- the isogeny pairings Theta_1 (the second step)
 \\ The isogeny pairings [Fis17, Thm. 2.1].  C_xi: r^2 = xi s^4 + A s^2 t^2 + (B/xi) t^4 maps to the conic
@@ -399,14 +337,12 @@ tdsamespan(V, V0, S) =
 
 \\ q(s, t) = xi s^4 + A s^2 t^2 + (B/xi) t^4
 tdq(xi, A, B, s, t) = xi * s^4 + A * s^2 * t^2 + B / xi * t^4;
-
 \\ the tangent line alpha X + beta Y + gamma W = 0 (primitive integers) to Q_xi at P0 = [X0, Y0, W0]
 tdtangent(xi, A, B, P0) =
 {
   my(l = [2 * xi * P0[1] + A * P0[2], A * P0[1] + 2 * B / xi * P0[2], -2 * P0[3]]);
   l = l * denominator(l); l / content(l);
 }
-
 \\ The class of L(s^2, t^2, r) at (s, t, r) on C_xi over Q_v, as a rational; 0 if q(s, t) is not a nonzero square,
 \\ L = 0 at both roots r, or 100 p-adic digits do not fix the class.  Over R, r > 0; over Q_p either root will do.
 tdlclass(xi, A, B, L, s, t, p) =
@@ -419,10 +355,8 @@ tdlclass(xi, A, B, L, s, t, p) =
     if(u == 0 || L[3] == 0 || sign(u) == sign(L[3]), return(if(u, sign(u), sign(L[3]))));
     k = sign(u^2 - L[3]^2 * q);
     return(if(k > 0, sign(u), k < 0, sign(L[3]), 0)));
-  v = valuation(q, p);
-  if(v % 2, return(0));
-  if(p == 2, if((q / 2^v) % 8 != 1, return(0)), if(kronecker(lift(Mod(q / p^v, p)), p) != 1, return(0)));
-  r = sqrt(q + O(p^(v + 100)));
+  if(!tdissq(q, p), return(0));
+  v = valuation(q, p); r = sqrt(q + O(p^(v + 100)));
   l = u + L[3] * r;
   if(l == 0, l = u - L[3] * r);                 \\ L vanishes at (s, t, r): take the point (s, t, -r)
   if(l == 0, return(0));
@@ -431,7 +365,6 @@ tdlclass(xi, A, B, L, s, t, p) =
   if(k < if(p == 2, 3, 1), return(0));
   p^v * lift(l / p^v);
 }
-
 \\ the matrix of Theta_1 on the basis Xi (rows xi, columns eta), or 0 if a local point is not one
 tdtheta(A, B, V, Xi, Ls, Pts) =
 {
@@ -442,12 +375,9 @@ tdtheta(A, B, V, Xi, Ls, Pts) =
     for(j = 1, n, M[i, j] += hilbert(c, Xi[j], V[k]) == -1)));
   M % 2;
 }
-
-\\ 1 if M is alternating over F_2
 tdalt(M) = M == M~ && vecsum(vector(#M, i, M[i, i])) == 0;
-
 \\ Return the rank of Theta_1 on the basis Xi from conic points C and local points Pts, or -1 if a check fails
-tdvpairing(A, B, S, Xi, C, Pts, rk) =
+tdvpairing(A, B, S, Xi, C, Pts) =
 {
   my(V = tdplaces(S), Ls, M);
   if(#C != #Xi || #Pts != #Xi || !tdsunit(B, S) || !tdsunit(A^2 - 4 * B, S), return(-1));
@@ -470,9 +400,9 @@ tdbound(Bs, w) =
   my(B = vecmin(Bs));
   [B, if((B - (w < 0)) % 2, B - 1, B)];
 }
-
 \\ Check a 2-isogeny witness and print "TD B S w".  D: per root, [e, a, b, Sel(a, b), Sel(a', b'), s, s', B_e, conic
-\\ points, local points and rank of Theta_1, the same for Theta_1', the Cassels-Tate data of E' or 0]; CE: that of E or 0.
+\\ points, local points and rank of Theta_1, the same for Theta_1', the Cassels-Tate data of E' or 0]; CE: that of E or 0
+\\ (tested by type: an empty section [[], [], [], 0] is false in GP).
 tdverify(ai, P, mm, tor, D, CE) =
 {
   my(M, E, S, R, w, ok, BS, got = List(), rkE = -1);
@@ -483,19 +413,19 @@ tdverify(ai, P, mm, tor, D, CE) =
   vchk("two_torsion", #R && apply(d -> d[1], D) == R, Str("the roots of T: ", R));
   S = Set(concat([2], P));
   ok = #R && #D == #R;
-  if(CE, rkE = tdvct(E[1..5], S, CE[1], CE[2], CE[3]);
+  if(type(CE) == "t_VEC", rkE = tdvct(E[1..5], S, CE[1], CE[2], CE[3]);
     vchk("cassels_tate", rkE >= 0 && rkE == CE[4], Str("rank of the Cassels-Tate pairing on Sel_2(E): ", rkE)));
   for(i = 1, #D, if(!ok, break);
     my(d = D[i], c = tdisogeny(M[2], d[1], S), ab2 = tdisog(c[2..3]), r1, r2, sp, Be);
     sp = c[2..3] == d[2..3] && tdsamespan(d[4], c[4], S) && tdsamespan(d[5], c[5], S) && c[6..7] == d[6..7];
     vchk(Str("descent_", i), sp, Str("e = ", d[1], ": s = ", c[6], ", s' = ", c[7]));
     vchk(Str("local_duality_", i), c[9] && c[10], "W_v and W'_v are orthogonal complements; b, b' in the Selmer groups");
-    [r1, r2] = if(sp, [tdvpairing(c[2], c[3], S, d[4], d[9], d[10], d[11]),
-                       tdvpairing(ab2[1], ab2[2], S, d[5], d[12], d[13], d[14])], [-1, -1]);
+    [r1, r2] = if(sp, [tdvpairing(c[2], c[3], S, d[4], d[9], d[10]), tdvpairing(ab2[1], ab2[2], S, d[5], d[12], d[13])],
+                  [-1, -1]);
     vchk(Str("pairing_", i), r1 == d[11] && r2 == d[14], Str("rank Theta_1 = ", r1, ", rank Theta_1' = ", r2));
     Be = c[8] - r1 - r2;
     if(rkE >= 0, Be = min(Be, c[8] - r1 - rkE));
-    if(d[15], my(E2 = ellminimalmodel(ellinit([0, ab2[1], 0, ab2[2], 0])), rk = tdvct(E2[1..5], S, d[15][1], d[15][2], d[15][3]));
+    if(type(d[15]) == "t_VEC", my(E2 = ellminimalmodel(ellinit([0, ab2[1], 0, ab2[2], 0])), rk = tdvct(E2[1..5], S, d[15][1], d[15][2], d[15][3]));
       vchk(Str("cassels_tate_", i), rk >= 0 && rk == d[15][4], Str("rank of the Cassels-Tate pairing on Sel_2(E'): ", rk));
       Be = min(Be, c[8] - r2 - rk));
     vchk(Str("bound_", i), Be == d[8], Str("B_e = ", Be));
@@ -504,7 +434,7 @@ tdverify(ai, P, mm, tor, D, CE) =
   if(ok, BS = tdbound(Vec(got), w); print("TD ", BS[1], " ", BS[2], " ", w));
 }
 
-\\ ==================== 4. curves with E(Q)[2] = 0: formats 3 and 2, and 4 to 6
+\\ ==================== 4. curves with E(Q)[2] = 0: the Selmer witnesses
 
 \\ [BDF08, Cor. 2.2, (10)]: under GRH, the primes of norm < T generate Cl(K) if
 \\   2 sum_{p, m: Np^m < T} log Np / Np^(m/2) * (1 - log Np^m / log T)
@@ -516,7 +446,6 @@ bdfdata(nf, C) =
 {
   my(L = List()); forprime(p = 2, C - 1, listput(L, [p, log(p), apply(q -> q.f, idealprimedec(nf, p))])); Vec(L);
 }
-
 \\ (10) in exact interval arithmetic: each real becomes rationals lo <= x <= hi with denominator 2^BDFK.
 BDFK = 128;
 \\ pi, Euler, Catalan, log pi, each truncated to 40 digits: c in [C, C + 10^-40]
@@ -525,7 +454,6 @@ bdfconst() =
   [31415926535897932384626433832795028841971, 5772156649015328606065120900824024310421,
    9159655941772190150546035149323841107741, 11447298858494001741434273513530587116472] / 10^40;
 }
-
 \\ [lo, hi] around 2 atanh z, 0 <= z <= 1/3: the series' tail is below 2 t / (1 - z^2) <= 9/4 t, t the first term
 \\ left out (without its 1/(2j+1))
 bdfat(z) =
@@ -534,10 +462,8 @@ bdfat(z) =
   while(t > 2^(-BDFK - 4), s += t / (2 * j + 1); t *= z^2; j++);
   [floor(2 * s * S), ceil((2 * s + 9 / 4 * t) * S)] / S;
 }
-
 \\ [lo, hi] around log n = m log 2 + 2 atanh((n - 2^m) / (n + 2^m)), 2^m <= n < 2^(m+1); l2 = bdfat(1/3) is log 2
 bdflog(n, l2) = my(m = logint(n, 2)); m * l2 + bdfat((n - 2^m) / (n + 2^m));
-
 \\ 1 if (10) holds at T, proved in the form (all terms positive)
 \\   log T log |d_K| + cN + 2 SB < log T (n (gamma + 3 log 2 + log pi) + r1 pi / 2) + 2 SA log T,
 \\ with upper bounds on the left and lower bounds on the right
@@ -555,20 +481,24 @@ bdfcert(nf, D, T) =
   R = lT[1] * (N * (C[2] + 3 * l2[1] + C[4]) + R1 * C[1] / 2) + 2 * SA * lT[1];
   L < R;
 }
-
 \\ The general relations (check.c does a - b alpha and (p)): print "R i" and the odd-valuation primes, named as in
 \\ check.c.  P lists the primes of disc(f).
 
-ckinit(f, P) =
+\\ [[p, e], ...]: |c| = prod p^e, each p proved prime (check rel takes them as proved)
+cklc(c) = my(fa = factor(abs(c))); vector(#fa~, i, if(!isprime(fa[i, 1]), error("the factor ", fa[i, 1], " of lc(F) is not prime")); [fa[i, 1], fa[i, 2]]);
+\\ L: cklc(lc(f)) if computed already (once per witness, then passed on), else -1
+ckinit(f, P, L = -1) =
 {
   my(nf, al);
   if(poldegree(f) != 3 || !polisirreducible(f), error("F(x, 1) is not an irreducible cubic"));
+  if(type(L) != "t_VEC", L = cklc(pollead(f)));
+  if(abs(pollead(f)) != prod(i = 1, #L, L[i][1]^L[i][2]), error("ckinit: not the factorization of lc(F)"));
   addprimes(P); [nf, al] = nfinit([f, concat([2, 3], P)], 3);
   if(#nfcertify(nf), error("the maximal order is not certified"));
   if(subst(f, x, al) != 0, error("ckinit: alpha is not a root of f"));
-  [nf, al, factor(abs(pollead(f)))[, 1]~, f];
+  [nf, al, apply(z -> z[1], L), f, L];
 }
-ckdec(D, nf, p) = my(d); if(mapisdefined(D, p, &d), d, d = idealprimedec(nf, p); mapput(D, p, d); d);
+ckmemo(M, k, f) = my(v); if(!mapisdefined(M, k, &v), v = f(k); mapput(M, k, v)); v;
 \\ the name of P above p: "p:r", r the point alpha reduces to (r = p when v_P(alpha) < 0), or "p::f" for degree
 \\ f > 1; unique as R_F = O_K
 ckcol(K, p, P) =
@@ -577,16 +507,14 @@ ckcol(K, p, P) =
   if(idealval(K[1], K[2], P) < 0, return(Str(p, ":", p)));
   Str(p, ":", polcoef(nfmodpr(K[1], K[2], nfmodprinit(K[1], P)).pol, 0));
 }
-
 \\ rels: general relations [c0, c1, c2, d, H]; I: their indices; errors on a failed check
 ckrels(K, f, rels, I) =
 {
-  my(D = [Map(), Map(), Map()]);        \\ idealprimedec, ckpts and isprime, by p
+  my(D = [Map(), Map(), Map()]);        \\ idealprimedec, the degree-1 primes and isprime, by p
   for(i = 1, #rels, if(#rels[i] != 5, error("relation ", I[i], " is not a general relation"));
     print("R ", I[i], " ", strjoin(Vec(ckgen(K, D, rels[i], I[i])), " ")));
-  #rels;
+  print("DONE ", #rels);
 }
-
 \\ The odd-valuation columns of x = (c0 + c1 alpha + c2 alpha^2)/d.  Away from lc(f) d, x is integral, so
 \\ sum f_P v_P(x) = v_p(N(x)) with v_P >= 0: only the primes of lc(f), d and N(x) need examining.  That N(x) is
 \\ supported on H, lc(f) and d is checked (by gcds with d) before d is factored and the primes proved.
@@ -604,33 +532,29 @@ ckgen(K, D, r, i) =
   if(m != 1, error("relation ", i, " does not factor as claimed: a prime of its norm is not given"));
   dd = d; foreach(HL, p, dd /= p^valuation(dd, p));
   ps = Set(concat([H, K[3], if(dd > 1, factor(dd)[, 1]~, [])]));
-  foreach(ps, p, if(!ckprime(D[3], p), error("relation ", i, " has ", p, ", which is not prime")));
+  foreach(ps, p, if(!ckmemo(D[3], p, isprime), error("relation ", i, " has ", p, ", which is not prime")));
   foreach(ps, p, my(dec, full = (!setsearch(Jl, p) && d % p != 0), vp = if(full, valuation(n, p), 0), s = 0);
     if(full && vp == 0, next);
-    \\ v_p(N(x)) = 1, x integral at p: one P, of degree 1, has v_P(x) = 1, the one with c0 + c1 r + c2 r^2 = 0 mod p
+    \\ v_p(N(x)) = 1, x integral at p: one P, of degree 1, has v_P(x) = 1, the one with c0 + c1 r + c2 r^2 = 0 mod p.
+    \\ As R_F = O_K, the degree-1 primes above p (prime to lc(f)) are [name, r] for the roots r of f mod p.
     if(full && vp == 1,
-      my(hit = select(z -> (r[1] + r[2] * z[2] + r[3] * z[2]^2) % p == 0, ckpts(D[2], K, p)));
+      my(hit = select(z -> (r[1] + r[2] * z[2] + r[3] * z[2]^2) % p == 0,
+                      ckmemo(D[2], p, q -> [[Str(q, ":", z), z] | z <- apply(lift, polrootsmod(K[4], q))])));
       if(#hit != 1, error("relation ", i, " has ", #hit, " degree-1 primes above ", p, " with v_p(N(x)) = 1"));
       listput(cols, hit[1][1]); next);
-    dec = ckdec(D[1], nf, p);
+    dec = ckmemo(D[1], p, q -> idealprimedec(nf, q));
     for(k = 1, #dec, my(v = idealval(nf, el, dec[k]));
       if(v % 2, listput(cols, ckcol(K, p, dec[k])));
       if(full, s += v * dec[k].f; if(s == vp, break))));
   cols;
 }
-ckprime(M, p) = my(b); if(mapisdefined(M, p, &b), b, b = isprime(p); mapput(M, p, b); b);
-\\ [[name, r], ...] for the roots r of f mod p (p prime to lc(f)): as R_F = O_K, the degree-1 primes above p
-ckpts(M, K, p) =
+\\ the number of degree-1 primes of norm < B: from bdfcert's splitting data D, or (Minkowski, B may be large) streamed
+ckns(nf, B, D = 0) =
 {
-  my(t);
-  if(mapisdefined(M, p, &t), return(t));
-  t = [[Str(p, ":", z), z] | z <- apply(lift, polrootsmod(K[4], p))];
-  mapput(M, p, t); t;
+  my(ns = 0);
+  if(type(D) == "t_VEC", return(vecsum(apply(z -> #select(f -> f == 1, z[3]), D))));
+  forprime(p = 2, B - 1, foreach(idealprimedec(nf, p), P, ns += (P.f == 1))); ns;
 }
-
-\\ the number of degree-1 primes of norm < GB
-ckns(K, GB) = my(ns = 0); forprime(p = 2, GB - 1, foreach(idealprimedec(K[1], p), P, ns += (P.f == 1))); ns;
-
 \\ Brumer-Kramer terms [u, n] [KSW19, Prop. 3.1]: E minimal, nf its 2-division field
 vbk(E, nf, P) =
 {
@@ -639,10 +563,9 @@ vbk(E, nf, P) =
     if(red[1] == 1, n += (valuation(D, p) % 2 == 0), red[1] >= 2, n += #idealprimedec(nf, p) - 1));
   [if(D > 0, 2, 1), n];
 }
-
 \\ Check O_K and d_K of nf = Q[x]/(T), that F is an index form (disc F = d_K, so R_F = O_K) and Q(alpha) = K.
-\\ Return [nf, ckinit(f, P)].
-vorder(T, P, f, dKc) =
+\\ Print the factorization of lc(F) ("LC p e", for the relations); return [nf, ckinit(f, P, L)].
+vorder(T, P, f, dKc, L) =
 {
   my(nf, K, ok);
   if(!polisirreducible(T), error("W is reducible, so E(Q)[2] != 0"));
@@ -654,31 +577,13 @@ vorder(T, P, f, dKc) =
   ok = poldegree(f) == 3 && poldisc(f) == dKc && content(f) == 1;
   vchk("index_form", ok, "disc F = d_K, so R_F = O_K");
   if(!ok, vhalt());
-  K = ckinit(f, P);
+  K = ckinit(f, P, L); foreach(K[5], z, print("LC ", z[1], " ", z[2]));
   vchk("same_field", nfisisom(K[1], nf) != 0);
   [nf, K];
 }
 
-\\ the field-level checks of format 3
-vfield(ai, P, mm, f, dKc, GBc, nsc, uc, nc, wc) =
-{
-  my(E, T, nf, K, u, n, ns);
-  E = vcurve(ai, P, mm);
-  T = x^3 + E.b2*x^2 + 8*E.b4*x + 16*E.b6;
-  vchk("E2_trivial", polisirreducible(T), "2-division cubic irreducible: E(Q)[2] = 0");
-  [nf, K] = vorder(T, P, f, dKc);
-  [u, n] = vbk(E, nf, P);
-  vchk("bk_u", u == uc, Str("u = ", u));
-  vchk("bk_n", n == nc, Str("n = ", n));
-  vrootno(E, wc);
-  vchk("bdf_GB", GBc > 1 && bdfcert(K[1], bdfdata(K[1], GBc), GBc),
-       Str("BDF (10) holds at T = ", GBc, " (exact interval arithmetic)"));
-  ns = ckns(K, GBc); vchk("ns", ns == nsc, Str("degree-1 primes of norm < GB: ", ns));
-  K;
-}
-
-\\ ---------- formats 4 to 6
-\\ K = ckinit(f, P) = [nf, al, primes of lc(f)]; W = x^3 + b2 x^2 + 8 b4 x + 16 b6, W(theta) = 0.  Data lines:
+\\ ---------- the data lines
+\\ K = ckinit(f, P, L) = [nf, al, primes of lc(f), f, L]; W = x^3 + b2 x^2 + 8 b4 x + 16 b6, W(theta) = 0.  Data lines:
 \\   NUM name value      r1, r2, nSK (#S_K), u, n, w
 \\   BLK p size d        place p (0: the real places): its block of class coordinates, d = dim E(Q_p)/2E(Q_p)
 \\   PI p l bits         the class of x_l - theta at p
@@ -698,7 +603,6 @@ v4iso(f, rt) =
   [l, u];
 }
 v4isos(f) = { my(R); localbitprec(800); R = polrootsreal(f); vector(#R, k, v4iso(f, R[k])); }
-
 \\ the sign of g(alpha), deg g < 3, alpha the root of f in iv: bisect until g has no root there (g(alpha) != 0, as
 \\ f is an irreducible cubic)
 v4sign(f, iv, g) =
@@ -730,8 +634,6 @@ v4place(nf, p, pr) =
   [p, pr, D, ev, s];
 }
 v4places(nf, SP) = my(L = List()); foreach(SP, p, foreach(idealprimedec(nf, p), pr, listput(L, v4place(nf, p, pr)))); Vec(L);
-
-\\ the class of y != 0 at the place pl
 v4cls(nf, y, pl) =
 {
   my(pr = pl[2], z, v = nfeltval(nf, y, pr, &z), dec = idealprimedec(nf, pl[1]), m = 0, lg, e);
@@ -754,7 +656,6 @@ v4elt(r, F2, lc, nf, al) =
   my(g = (r[1] + r[2] * x + r[3] * x^2) / r[4]);
   [g, nfeltnorm(nf, subst(g, x, al))];
 }
-
 \\ the character of r at [q, c]: the Legendre symbol of its image under alpha -> c, as 0 or 1
 v4chi(r, q, c, n) =
 {
@@ -771,21 +672,20 @@ v4chi(r, q, c, n) =
 \\ ---------- the checks
 
 vbits(v) = concat(apply(z -> Str(z), Vec(v)));
-
-\\ The field-level checks of format 4; bt is 1 (BDF) or 2 (Minkowski).  Return [K, W, theta in K, E, theta as a
+\\ The field-level checks; bt is 1 (BDF) or 2 (Minkowski).  Return [K, W, theta in K, E, theta as a
 \\ polynomial in alpha].
-v4field(ai, P, mm, f, dKc, Wc, th, bt, B, nsc, wc, SP, DR) =
+v4field(ai, P, mm, f, dKc, Wc, th, bt, B, nsc, wc, SP, DR, L) =
 {
-  my(E, T, nf, K, ns, r1, C, al, tt, nSK = 0, Em, ok = 1);
+  my(E, T, nf, K, ns, r1, C, al, tt, nSK = 0, Em, ok = 1, D);
   E = vcurve(ai, P, mm);
   \\ a bad p with odd c_p may be left out of S [SS04]
   Em = ellinit(mm);
   foreach(DR, z, ok = ok && z[1] % 2 && setsearch(Set(P), z[1]) && elllocalred(Em, z[1])[4] == z[2] && z[2] % 2);
   if(#DR, vchk("s_dropped", ok, Str(#DR, " dropped primes: odd, bad, c_p as claimed and odd")));
-  T = x^3 + E.b2*x^2 + 8*E.b4*x + 16*E.b6;
+  T = vW(E);
   vchk("E2_trivial", polisirreducible(T), "2-division cubic irreducible: E(Q)[2] = 0");
   vchk("weierstrass", Pol(Vecrev(Wc)) == T, "W = x^3 + b2 x^2 + 8 b4 x + 16 b6 of the minimal model");
-  [nf, K] = vorder(T, P, f, dKc); al = K[2];
+  [nf, K] = vorder(T, P, f, dKc, L); al = K[2];
   tt = th[1] + th[2] * al + th[3] * al^2;
   vchk("theta", subst(T, x, tt) == 0, "W(theta) = 0 in K, exactly");
   r1 = K[1].sign[1];
@@ -794,14 +694,14 @@ v4field(ai, P, mm, f, dKc, Wc, th, bt, B, nsc, wc, SP, DR) =
   my(un = vbk(E, nf, P)); print("NUM u ", un[1]); print("NUM n ", un[2]);
   my(w = vrootno(E, wc)); print("NUM w ", w);
   if(bt == 1,
-    vchk("bound", B > 1 && bdfcert(K[1], bdfdata(K[1], B), B), Str("BDF (10) holds at T = ", B, " (exact interval arithmetic)")),
+    D = bdfdata(K[1], B);
+    vchk("bound", B > 1 && bdfcert(K[1], D, B), Str("BDF (10) holds at T = ", B, " (exact interval arithmetic)")),
     C = bdfconst()[1];
     \\ M = (4/pi)^r2 (2/9) sqrt|d_K| < B: M^2 <= (4/C)^(2 r2) (4/81) |d_K| < B^2 (pi >= C)
     vchk("bound", B > 1 && (4 / C)^(2 * K[1].sign[2]) * 4 / 81 * abs(dKc) < B^2, Str("Minkowski bound < B = ", B, " (exact)")));
-  ns = ckns(K, B); vchk("ns", ns == nsc, Str("degree-1 primes of norm < B: ", ns));
+  ns = ckns(K[1], B, D); vchk("ns", ns == nsc, Str("degree-1 primes of norm < B: ", ns));
   [K, T, tt, E, th[1] + th[2] * x + th[3] * x^2];
 }
-
 \\ the column name of [p, r]: the degree-1 P with v_P((r - alpha) J) > 0, or v_P(J) > 0 for r = p; J^-1 = O_K + alpha O_K
 v4label(K, f, p, r) =
 {
@@ -813,11 +713,10 @@ v4label(K, f, p, r) =
   if(#hit != 1, error("s_column [", p, ", ", r, "]: ", #hit, " primes"));
   ckcol(K, p, dec[hit[1]]);
 }
-
 \\ the root counts and the points at each p of SP and at the real places, checked, with their classes
 v4local(K, f, T, tt, tp, SP, X, Xinf, pls, iso) =
 {
-  my(nf = K[1], al = K[2], ok, d, nr, nr2, g);
+  my(nf = K[1], ok, d, nr, nr2, g);
   for(i = 1, #SP, my(p = SP[i], blk = select(z -> z[1] == p, pls), sz = 0);
     nr = #select(pr -> (pr.e) * (pr.f) == 1, idealprimedec(nf, p));
     nr2 = #polrootspadic(T, p, valuation(poldisc(T), p) + 10);
@@ -826,10 +725,8 @@ v4local(K, f, T, tt, tp, SP, X, Xinf, pls, iso) =
     foreach(blk, pl, sz += 1 + #pl[4]);
     print("BLK ", p, " ", sz, " ", d);
     ok = 1;
-    for(l = 1, #X[i], my(xl = X[i][l], Wx = subst(T, x, xl), v, u, t);
-      if(Wx == 0, ok = 0; break);
-      v = valuation(Wx, p); u = Wx / p^v; t = numerator(u) * denominator(u);
-      if(v % 2 || (p == 2 && t % 8 != 1) || (p > 2 && kronecker(t, p) != 1), ok = 0; break);
+    for(l = 1, #X[i], my(xl = X[i][l]);
+      if(!tdissq(subst(T, x, xl), p), ok = 0; break);
       print("PI ", p, " ", l - 1, " ", vbits(concat(apply(pl -> v4cls(nf, xl - tt, pl), blk)))));
     vchk(Str("points_", p), ok, Str(#X[i], " points, W(x) a nonzero square in Q_", p)));
   nr = polsturm(T);
@@ -842,7 +739,6 @@ v4local(K, f, T, tt, tp, SP, X, Xinf, pls, iso) =
     print("PI 0 ", l - 1, " ", vbits(vector(#iso, k, v4sign(f, iso[k], g) < 0))));
   vchk("points_inf", ok, Str(#Xinf, " points, W(x) > 0"));
 }
-
 \\ the RC lines of the relations R (indices J); RE: real embeddings, 0-based; CQ: [[q, c], ...]
 v4rels(K, f, SP, R, J, pls, iso, RE, CQ) =
 {
@@ -860,23 +756,25 @@ v4rels(K, f, SP, R, J, pls, iso, RE, CQ) =
     listput(b, vector(#CQ, k, v4chi(r, CQ[k][1], CQ[k][2], n)));
     print("RC ", J[j], " ", vbits(concat(Vec(b)))));
 }
-
+\\ "FP": PARI's hidden choices behind the classes (tau, the structure of (O/P^n)* above 2) and the classes of
+\\ alpha + 1..6; the processes of a split check must agree, or their RC bits are in different bases
+v4fp(K, pls) = print("FP ", apply(pl -> [pl[2][5], if(pl[1] == 2, pl[3].cyc, 0), vector(6, k, v4cls(K[1], K[2] + k, pl))], pls));
 \\ the RC lines alone, for the other gp processes of a split check (the first makes the checks)
-v4relsonly(f, P, SP, R, J, RE, CQ) =
+v4relsonly(f, P, SP, R, J, RE, CQ, L) =
 {
-  my(K = ckinit(f, P));
-  v4rels(K, f, SP, R, J, v4places(K[1], SP), v4isos(f), RE, CQ);
+  my(K = ckinit(f, P, L), pls = v4places(K[1], SP));
+  v4fp(K, pls);
+  v4rels(K, f, SP, R, J, pls, v4isos(f), RE, CQ);
 }
-
 v4main(KT, f, SP, SCOL, X, Xinf, R, J, RE, CQ) =
 {
   my(K = KT[1], pls = v4places(K[1], SP), iso = v4isos(f));
+  v4fp(K, pls);
   for(t = 1, #SCOL, print("SC ", t - 1, " ", v4label(K, f, SCOL[t][1], SCOL[t][2])));
   v4local(K, f, KT[2], KT[3], KT[5], SP, X, Xinf, pls, iso);
   v4rels(K, f, SP, R, J, pls, iso, RE, CQ);
 }
-
-\\ the Cassels-Tate section of formats 4 to 6
+\\ the Cassels-Tate section
 v4ct(mm, P, CT) =
 {
   my(rk = tdvct(mm, Set(concat([2], P)), CT[1], CT[2], CT[3]));

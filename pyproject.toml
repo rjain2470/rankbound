@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rankbound"
-version = "3.0.0"
+version = "3.1.0"
 description = "Upper bounds on the rank of elliptic curves over Q, with witnesses that an independent checker verifies"
 readme = "README.md"
 license = "GPL-2.0-or-later"

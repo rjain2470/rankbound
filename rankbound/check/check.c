@@ -2,6 +2,7 @@
 
      check rel                       the relations a - b alpha and (p), in exact integer arithmetic
      check rank [THREADS [PREFIX]]   dim V = rank(M) - rank(M_L) over F_2
+     check sha                       the sha256 of the check.c it was built from (SOURCE_SHA256), or "none"
 
    ---------- check rel
    F = c3 x^3 + c2 x^2 y + c1 x y^2 + c0 y^3 is primitive with disc F = d_K, so R_F = O_K (checked in PARI) and, by
@@ -17,8 +18,8 @@
      [a,b,[h1,..,hk]]  a relation, h > 0
      [p]               a free relation
    stdout: "R i col ..." per relation, its primes of odd valuation.  Exit 1 with "E i reason" on a failed check; 3 with
-   "X i reason" beyond what is checked here (a prime of 2^64 or more, a number over MAXL limbs: gp checks those); 2 on
-   malformed input.
+   "X i reason" for a relation beyond this program (a prime of 2^64 or more, a number over MAXL limbs): a limit, nothing
+   decided (the Python sends such relations to gp instead); 2 on malformed input.
 
    ---------- check rank
    M is the npiv pivot rows after the ops, M_L its columns 0..nl-1 (the large ones).  stdin, uint32 in native order:
@@ -43,14 +44,11 @@
 #include <unistd.h>
 
 /* ==================== check rel */
-
 typedef unsigned __int128 u128;
 
 /* ---------- integers: sign and magnitude, 32-bit limbs, least significant first */
-
 #define MAXL 4096
 typedef struct { int n, neg; uint32_t d[MAXL]; } Big;
-
 static int toobig;                      /* a result needed more than MAXL limbs */
 static void bset_to(Big *r, const Big *x) { r->n = x->n; r->neg = x->neg; memcpy(r->d, x->d, (size_t)x->n * 4); }
 static void bnorm(Big *x) { while (x->n && !x->d[x->n - 1]) x->n--; if (!x->n) x->neg = 0; }
@@ -60,22 +58,6 @@ static void bmuladd(Big *x, uint32_t m, uint32_t c) {
   uint64_t k = c;
   for (int i = 0; i < x->n; i++) { k += (uint64_t)x->d[i] * m; x->d[i] = (uint32_t)k; k >>= 32; }
   if (k) { if (x->n == MAXL) { toobig = 1; return; } x->d[x->n++] = (uint32_t)k; }
-}
-/* x = |x| m, m < 2^64 */
-static void bmul64(Big *x, uint64_t m) {
-  uint32_t lo = (uint32_t)m, hi = (uint32_t)(m >> 32);
-  if (!hi) { bmuladd(x, lo, 0); bnorm(x); return; }
-  static Big t; bset_to(&t, x);
-  bmuladd(x, lo, 0);
-  bmuladd(&t, hi, 0);
-  if (t.n + 1 > MAXL) { toobig = 1; return; }
-  /* x += t 2^32 */
-  uint64_t k = 0; int n = t.n + 1 > x->n ? t.n + 1 : x->n;
-  for (int i = x->n; i < n; i++) x->d[i] = 0;
-  for (int i = 0; i < n; i++) { k += (uint64_t)x->d[i] + (i >= 1 && i - 1 < t.n ? t.d[i - 1] : 0); x->d[i] = (uint32_t)k; k >>= 32; }
-  x->n = n;
-  if (k) { if (n == MAXL) { toobig = 1; return; } x->d[x->n++] = (uint32_t)k; }
-  bnorm(x);
 }
 /* r = a b (r distinct from a and b) */
 static void bmul(Big *r, const Big *a, const Big *b) {
@@ -146,7 +128,6 @@ static int wellformed(const char *s) {
 }
 
 /* ---------- arithmetic mod a prime p < 2^64 */
-
 static uint64_t mulm(uint64_t a, uint64_t b, uint64_t m) { return (uint64_t)((u128)a * b % m); }
 static uint64_t addm(uint64_t a, uint64_t b, uint64_t m) { u128 s = (u128)a + b; return (uint64_t)(s >= m ? s - m : s); }
 static uint64_t subm(uint64_t a, uint64_t b, uint64_t m) { return a >= b ? a - b : (uint64_t)((u128)a + m - b); }
@@ -196,20 +177,23 @@ static int isprime64(uint64_t n) {
   }
   return mr(n);
 }
-
 /* polynomials mod p of degree <= 6, coefficients low to high; d = -1 for 0 */
 typedef struct { int d; uint64_t c[7]; } Pol;
 static void pnorm(Pol *a) { while (a->d >= 0 && !a->c[a->d]) a->d--; }
-/* a mod m, m != 0 */
-static void pmod(Pol *a, const Pol *m, uint64_t p) {
+/* a = a mod m, and q = a / m if q (m != 0) */
+static void pdivrem(Pol *q, Pol *a, const Pol *m, uint64_t p) {
   uint64_t il = invm(m->c[m->d], p);
+  if (q) { q->d = a->d - m->d; for (int i = 0; i <= q->d; i++) q->c[i] = 0; }
   pnorm(a);
   while (a->d >= m->d) {
-    uint64_t q = mulm(a->c[a->d], il, p); int s = a->d - m->d;
-    for (int i = 0; i <= m->d; i++) a->c[s + i] = subm(a->c[s + i], mulm(q, m->c[i], p), p);
+    uint64_t c = mulm(a->c[a->d], il, p); int s = a->d - m->d;
+    if (q) q->c[s] = c;
+    for (int i = 0; i <= m->d; i++) a->c[s + i] = subm(a->c[s + i], mulm(c, m->c[i], p), p);
     pnorm(a);
   }
+  if (q) pnorm(q);
 }
+static void pmod(Pol *a, const Pol *m, uint64_t p) { pdivrem(NULL, a, m, p); }
 static void pmulmod(Pol *r, const Pol *a, const Pol *b, const Pol *m, uint64_t p) {
   Pol t; t.d = a->d < 0 || b->d < 0 ? -1 : a->d + b->d;
   for (int i = 0; i <= t.d; i++) t.c[i] = 0;
@@ -229,17 +213,7 @@ static void pgcd(Pol *r, Pol a, Pol b, uint64_t p) {
   *r = a;
 }
 /* a / m, m divides a exactly */
-static void pdiv(Pol *q, Pol a, const Pol *m, uint64_t p) {
-  uint64_t il = invm(m->c[m->d], p);
-  Pol r; r.d = a.d - m->d; for (int i = 0; i <= r.d; i++) r.c[i] = 0;
-  pnorm(&a);
-  while (a.d >= m->d) {
-    uint64_t c = mulm(a.c[a.d], il, p); int s = a.d - m->d; r.c[s] = c;
-    for (int i = 0; i <= m->d; i++) a.c[s + i] = subm(a.c[s + i], mulm(c, m->c[i], p), p);
-    pnorm(&a);
-  }
-  pnorm(&r); *q = r;
-}
+static void pdiv(Pol *q, Pol a, const Pol *m, uint64_t p) { Pol r; pdivrem(&r, &a, m, p); *q = r; }
 static uint64_t peval(const Pol *a, uint64_t x, uint64_t p) { uint64_t v = 0; for (int i = a->d; i >= 0; i--) v = addm(mulm(v, x, p), a->c[i], p); return v; }
 /* Put the roots of g (monic, a product of distinct linear factors) into out, by gcd((x + t)^((p-1)/2) - 1, g) for
    t = 0, 1, ... (p odd). */
@@ -258,11 +232,9 @@ static int splitroots(const Pol *g, uint64_t p, uint64_t *out) {
 }
 
 /* ---------- the field and the checks */
-
 static Big C[4];                        /* c0..c3 */
 #define MAXLC 256
 static char lcs[MAXLC][4100]; static uint64_t lcp[MAXLC]; static int lce[MAXLC], nlc;   /* the primes of c3 */
-
 typedef struct { uint64_t p; uint64_t r; int f; int par; } Lab;
 #define MAXLAB 4096
 static Lab lab[MAXLAB]; static int nlab;
@@ -273,12 +245,10 @@ static void toggle(uint64_t p, uint64_t r, int f, long e) {
   if (nlab == MAXLAB) { over = 1; return; }
   lab[nlab].p = p; lab[nlab].r = r; lab[nlab].f = f; lab[nlab].par = 1; nlab++;
 }
-
 static long idx;
 static _Noreturn void fail(const char *why) { printf("E %ld %s\n", idx, why); exit(1); }
 static _Noreturn void limit(const char *why) { printf("X %ld %s\n", idx, why); exit(3); }
 static _Noreturn void bad(const char *why) { fprintf(stderr, "check rel: line %ld: %s\n", idx, why); exit(2); }
-
 /* the factors of F mod p: the points of P^1(F_p) with multiplicities, and the degree left (0, 2 or 3) */
 static int factor_mod(uint64_t p, uint64_t *rt, int *mult, int *left) {
   Pol f; f.d = 3;
@@ -313,7 +283,6 @@ static int factor_mod(uint64_t p, uint64_t *rt, int *mult, int *left) {
   if (*left == 1 || *left < 0) bad("F mod p has a degree-1 factor without a root");
   return k;
 }
-
 static void out_labels(void) {
   printf("R %ld", idx);
   for (int i = 0; i < nlab; i++) if (lab[i].par) {
@@ -324,7 +293,6 @@ static void out_labels(void) {
   }
   printf("\n");
 }
-
 /* the J part: P_(1:0)^-v_p(c3) for every prime of c3 */
 static void jpart(void) {
   for (int i = 0; i < nlc; i++) {
@@ -332,10 +300,18 @@ static void jpart(void) {
     else toggle(UINT64_MAX, (uint64_t)i, 1, lce[i]);
   }
 }
-
+/* the decimal at *q, advanced past it; X (a limit) at 2^64 or more */
+static uint64_t dec64(const char **q) {
+  uint64_t h = 0;
+  for (; **q >= '0' && **q <= '9'; (*q)++) {
+    unsigned d = (unsigned)(**q - '0');
+    if (h > (UINT64_MAX - d) / 10) limit("has a prime of 2^64 or more");
+    h = h * 10 + d;
+  }
+  return h;
+}
 static uint64_t H[1 << 16];
 static int cmp64(const void *a, const void *b) { uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b; return (x > y) - (x < y); }
-
 static void relation(const char *s) {
   /* [a,b,[h1,...]], wellformed */
   const char *p = s + 1, *c1 = strchr(p, ','), *c2 = strchr(c1 + 1, ',');
@@ -345,12 +321,7 @@ static void relation(const char *s) {
   if (toobig) limit("has a number too large to check");
   int k = 0; const char *q = c2 + 2;
   while (*q != ']') {
-    uint64_t h = 0;
-    while (*q >= '0' && *q <= '9') {
-      unsigned d = (unsigned)(*q - '0');
-      if (h > (UINT64_MAX - d) / 10) limit("has a prime of 2^64 or more");
-      h = h * 10 + d; q++;
-    }
+    uint64_t h = dec64(&q);
     if (k == (1 << 16)) limit("has too many primes");
     H[k++] = h;
     if (*q == ',') q++;
@@ -366,7 +337,7 @@ static void relation(const char *s) {
   qsort(H, (size_t)k, 8, cmp64);
   bset(&prod, 1);
   for (int i = 0; i < k; i++) {
-    bmul64(&prod, H[i]);
+    bset(&v, H[i]); bmul(&t, &prod, &v); bset_to(&prod, &t);
     if (toobig || bcmpabs(&prod, &n) > 0) fail("does not factor as claimed");
   }
   if (bcmpabs(&prod, &n)) fail("does not factor as claimed");
@@ -385,15 +356,9 @@ static void relation(const char *s) {
   if (over) limit("has too many primes");
   out_labels();
 }
-
 static void freerel(const char *s) {
   /* [p], wellformed */
-  const char *q = s + 1; uint64_t p = 0;
-  while (*q >= '0' && *q <= '9') {
-    unsigned d = (unsigned)(*q - '0');
-    if (p > (UINT64_MAX - d) / 10) limit("has a prime of 2^64 or more");
-    p = p * 10 + d; q++;
-  }
+  const char *q = s + 1; uint64_t p = dec64(&q);
   if (!isprime64(p)) { char m[96]; snprintf(m, sizeof m, "is (%llu), and %llu is not prime", (unsigned long long)p, (unsigned long long)p); fail(m); }
   uint64_t rt[4]; int mult[4], left;
   int k = factor_mod(p, rt, mult, &left);
@@ -402,7 +367,6 @@ static void freerel(const char *s) {
   if (left) toggle(p, 0, left, 1);
   out_labels();
 }
-
 static int rel_main(void) {
   char *line = NULL; size_t cap = 0; ssize_t got;
   int haveF = 0; long nrel = 0;
@@ -454,15 +418,12 @@ static int rel_main(void) {
 }
 
 /* ==================== check rank */
-
 typedef struct { uint32_t n, *c; } Row;     /* sorted columns */
-
 static void die(const char *msg) { fprintf(stderr, "check rank: %s\n", msg); exit(2); }
 static void *need(void *p) { if (!p) die("out of memory"); return p; }
 static void *alloc(size_t n, size_t sz) { return need(calloc(n ? n : 1, sz)); }
 static void get(void *p, size_t n) { if (n && fread(p, 4, n, stdin) != n) die("short input"); }
 static int cmpu(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return (x > y) - (x < y); }
-
 /* d ^= s (sorted merge; d == s gives the empty row) */
 static uint32_t *buf; static size_t bufcap;
 static void xor_into(Row *d, const Row *s) {
@@ -626,7 +587,8 @@ static uint32_t echelon(const Row *M, const uint32_t *left, const uint32_t *who,
         first = 0; last = hd[0];
         lread(piv, 4, hd[1]); lread(pm, 8, hd[1]); lread(row, 4, hd[2]); lread(combo, 8, hd[2]);
         for (uint32_t j = 0; j < hd[1]; j++) if (piv[j] >= N || pm[j] >> j) die("a bad record in the temporary file");
-        for (uint32_t k = 0; k < hd[2]; k++) if (row[k] >= N) die("a bad record in the temporary file");
+        for (uint32_t k = 0; k < hd[2]; k++)            /* combo bits only below np: clear() reads T[g][v] */
+          if (row[k] >= N || (hd[1] < 64 && combo[k] >> hd[1])) die("a bad record in the temporary file");
         got += 12 + 12ULL * hd[1] + 12ULL * hd[2];
         clear_words(row, combo, hd[2], piv, pm, (int)hd[1], B0, B1, threads);
       }
@@ -660,15 +622,14 @@ static uint32_t echelon(const Row *M, const uint32_t *left, const uint32_t *who,
     }
   }
   if (lg) { fprintf(stderr, "check rank: temporary file %llu bytes\n", (unsigned long long)lgbytes); fclose(lg); lg = NULL; }
-  fprintf(stderr, "check rank: mode %s by %s, %zu of %zu words a block, dense %llu bytes, held %llu bytes, memory %llu bytes,"
-          " temporary file %llu bytes, clearings %llu, threaded %llu, threads started %llu, up to %d\n",
+  fprintf(stderr, "check rank: mode=%s by=%s block_words=%zu words=%zu dense=%llu held=%llu memory=%llu temp=%llu clearings=%llu"
+          " threaded=%llu threads_started=%llu threads_max=%d\n",
           BW < W ? "blocks" : "whole", by, (size_t)BW, W, (unsigned long long)(8 * (uint64_t)N * W), (unsigned long long)own,
           (unsigned long long)mem, (unsigned long long)lgbytes, (unsigned long long)nclear, (unsigned long long)nthreaded,
           (unsigned long long)nstarted, maxT);
   free(open); free(row); free(cur); free(combo); free(A); A = NULL;
   return rank;
 }
-
 static int rank_main(int threads, uint32_t pre) {
   time_t t0 = time(NULL);
   uint32_t h[5];
@@ -720,7 +681,7 @@ static int rank_main(int threads, uint32_t pre) {
   for (uint32_t t = 0; t < n; t++) if (!gone[t] && M[t].n) { left[nr++] = t; nrP += t < pre; }
   fprintf(stderr, "check rank: %u rows, %u ops: %u peeled; %u x %u (%u large) dense, %.0f s\n", n, nops, rank, nr, nc, nL,
           difftime(time(NULL), t0));
-  W = (nc + 63) / 64; N = nr;
+  W = ((size_t)nc + 63) / 64; N = nr;
   uint64_t own = 16 * ((uint64_t)nrows + n) + 13 * (uint64_t)ncols + 6 * (uint64_t)n + 4 * (uint64_t)bufcap;
   for (uint32_t i = 0; i < nrows; i++) own += 4 * (uint64_t)R[i].n + 16;      /* the sparse rows, held (+ malloc's) */
   uint32_t inS = 0, inSP = 0;
@@ -734,9 +695,12 @@ static int rank_main(int threads, uint32_t pre) {
   fprintf(stderr, "check rank: done, %.0f s\n", difftime(time(NULL), t0));
   return 0;
 }
-
+#ifndef SOURCE_SHA256
+#define SOURCE_SHA256 "none"
+#endif
 int main(int argc, char **argv) {
   if (argc == 2 && !strcmp(argv[1], "rel")) return rel_main();
+  if (argc == 2 && !strcmp(argv[1], "sha")) return puts(SOURCE_SHA256) < 0;
   if (argc >= 2 && argc <= 4 && !strcmp(argv[1], "rank")) {
     int threads = argc >= 3 ? atoi(argv[2]) : 1;
     long long pre = -1;
@@ -751,6 +715,6 @@ int main(int argc, char **argv) {
     }
     return rank_main(threads < 1 ? 1 : threads > 256 ? 256 : threads, pre < 0 ? UINT32_MAX : (uint32_t)pre);
   }
-  fprintf(stderr, "usage: check rel < relations, or check rank [THREADS [PREFIX]] < rows\n");
+  fprintf(stderr, "usage: check rel < relations, check rank [THREADS [PREFIX]] < rows, or check sha\n");
   return 2;
 }

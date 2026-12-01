@@ -590,7 +590,7 @@ static void replay(uint64_t *A, uint32_t nd, Upd *up, int threads, uint32_t *thr
       tread(frec, ub, 4, 3 * (size_t)m);
       for (uint32_t j = 0; j < m; j++, u++) {
         up[u].r = ub[3 * j]; memcpy(&up[u].m, ub + 3 * j + 1, 8);
-        if (up[u].r >= nd) { fprintf(stderr, "f2elim: a bad record in a temporary file\n"); exit(2); }
+        if (up[u].r >= nd || (k < 64 && up[u].m >> k)) { fprintf(stderr, "f2elim: a bad record in a temporary file\n"); exit(2); }
       }
     }
     Part P = { A, nd, B0, pr, pm, (int)k, (int)k0, up, nu, w + 1 > B0 ? w + 1 : B0, B1 };

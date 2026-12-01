@@ -1,25 +1,16 @@
 """The curve: input checks, triage, factoring the discriminant, the table of known curves, the rank lower bound.
 
 The second half is the arithmetic of the curve without PARI."""
-import contextlib, contextvars, copy, dataclasses, fcntl, fractions, gzip, hashlib, itertools, json, logging, math, os, re, shutil, subprocess, sys, tempfile, time
+import contextlib, contextvars, copy, dataclasses, fractions, gzip, hashlib, itertools, json, math, os, re, shutil, subprocess, sys, tempfile, time
 from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import List, Optional
-from .core import MAX_DIGITS, NAME, NUM, RAT, FactorisationNeeded, Locked, RankboundError, Rejected, Stopped
+from .core import MAX_DIGITS, NAME, NUM, RAT, FactorisationNeeded, RankboundError, Rejected, Stopped, torsion_list
 from .runtime import read_json, write_json
 from . import arith, runtime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOG = logging.getLogger('rankbound').info
-
-
-class _Detail:
-    def info(self, *a):
-        from .runtime import DETAIL as D
-        D.info(*a)
-
-
-DETAIL = _Detail()
+DETAIL = runtime.DETAIL
 
 
 # ---------- values that reach gp
@@ -180,6 +171,13 @@ def curve_fingerprint(c):
     return runtime.fingerprint(schema=CURVE_SCHEMA, name=c.name, ainvs=[str(a) for a in c.ainvs])
 
 
+def short_form(ainvs):
+    """Return [a4, a6] for ainvs [0, 0, 0, a4, a6], else None: the a-invariants of a curve list's a4,a6 in work
+    folders that from_list made when it kept them as given, which still match."""
+    a = [str(x) for x in ainvs]
+    return a[3:] if len(a) == 5 and a[:3] == ['0', '0', '0'] else None
+
+
 def save(folder, c):
     """Commit the Curve c as the work folder's artifact 'curve'."""
     with runtime.transaction(folder, 'curve', CURVE_SCHEMA, curve_fingerprint(c)) as tx:
@@ -188,7 +186,11 @@ def save(folder, c):
 
 def saved(folder, c=None):
     """Return the Curve of the work folder's artifact 'curve', or None if missing, damaged or not for c."""
-    m = runtime.load(folder, 'curve', CURVE_SCHEMA, None if c is None else curve_fingerprint(c))
+    fp = None if c is None else curve_fingerprint(c)
+    s = None if c is None else short_form(c.ainvs)
+    if s is not None:
+        fp = (fp, curve_fingerprint(dataclasses.replace(c, ainvs=s)))
+    m = runtime.load(folder, 'curve', CURVE_SCHEMA, fp)
     return None if m is None else Curve.from_dict(read_json(os.path.join(folder, 'curve.json')))
 
 
@@ -231,6 +233,13 @@ def checked(c):
                                       and all(type(n) is int and n > 0 for n in c.torsion)):
         raise ValueError('torsion must be a list of at most two positive integers, as from elltors.')
     return c
+
+
+def check_r(c):
+    """Raise RankboundError if the Curve c cites r with a proof of another number of points."""
+    n = len((c.proof or {}).get('points') or [])
+    if c.proof is not None and c.r is not None and c.r != n:
+        raise RankboundError('r = %d but the proof of %s has %d points.' % (c.r, c.name, n))
 
 
 def triage(a, bad_primes, seconds):
@@ -354,7 +363,7 @@ def from_ainvs(ainvs, bad_primes=None, r=None, name=None, factor_seconds=600, co
         bad_primes = [x for x in t[3].strip().split(',') if x]
     mm = t[2].strip().split(',')
     return Curve(name=default_name(mm) if name is None else name, ainvs=[str(x) for x in a], bad_primes=[str(p) for p in bad_primes], r=r,
-                 minimal_model=mm, composites=left, torsion=[int(x) for x in t[1].strip().split(',') if x])
+                 minimal_model=mm, composites=left, torsion=torsion_list(t[1]))
 
 
 def from_list(path, ids=None):
@@ -406,7 +415,7 @@ def from_list(path, ids=None):
         found.add(str(i))
         try:
             ai = [canon(x, 'ainvs') for x in seq(c['ainvs'], 'ainvs')]
-            _ainvs5(ai)
+            a5 = [str(x) for x in _ainvs5(ai)]
             mm = c.get('minimal_model')
             mm = None if mm is None else [canon(x, 'minimal_model') for x in seq(mm, 'minimal_model')]
             pf = check_proof(c.get('proof'))
@@ -415,19 +424,20 @@ def from_list(path, ids=None):
                 pf = dict(pf, ainvs=ai)
             r = r_value(c.get('r'))
             if 'bad_primes' in c:
-                bad = [canon(p, 'bad_primes') for p in seq(c['bad_primes'], 'bad_primes')]
+                bad = _bad_primes(c['bad_primes'])
             elif c.get('composites'):
                 raise ValueError('"composites" needs "bad_primes" (the primes found so far).')
             else:
                 bad = None
             if r is None and pf is not None and pf.get('points'):
                 r = len(pf['points'])
-            elif r is not None and pf is not None and pf.get('points') and r != len(pf['points']):
+            elif r is not None and pf is not None and r != len(pf['points']):
                 raise ValueError('r = %d but the proof has %d points (the points prove r = their number).'
                                  % (r, len(pf['points'])))
-            out.append(Curve(name=check_name(c.get('name', ('icarm%s' if icarm else 'curve%s') % i)), ainvs=ai,
+            out.append(Curve(name=check_name(c.get('name', ('icarm%s' if icarm else 'curve%s') % i)), ainvs=a5,
                              bad_primes=bad,
-                             composites=list(seq(c.get('composites', []), 'composites')), r=r, proof=pf,
+                             composites=[canon(x, 'composite') for x in seq(c.get('composites', []), 'composites')],
+                             r=r, proof=pf,
                              source='ICARM #%s' % i if icarm else 'curve %s of %s' % (i, src), minimal_model=mm))
         except (ValueError, TypeError) as e:
             raise ValueError('%s, curve %s: %s' % (src, i, e))
@@ -497,25 +507,11 @@ def find_ecm():
 
 # ---------- factoring the discriminant (STATE/factor.json: a record per composite, open or split into parts)
 
-SMALL = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89]
-
-
-def root(n, k):
-    """Return the integer k-th root of n if exact, else None."""
-    x = 1 << -(-n.bit_length() // k)
-    while True:
-        y = ((k - 1) * x + n // x ** (k - 1)) // k
-        if y >= x:
-            break
-        x = y
-    return x if x ** k == n else None
-
-
 def power_base(n):
     """Return (g, k) with n = g^k and k largest, by prime roots (every k with n = h^k divides the largest)."""
     g, k, ps, i = n, 1, arith.primes(2, n.bit_length() + 1), 0
     while i < len(ps) and 1 << ps[i] <= g:
-        r = root(g, ps[i])
+        r = arith.iroot(g, ps[i])
         if r is None:
             i += 1
         else:
@@ -736,17 +732,9 @@ def split(path, composites, hours=1.0, cores=1, mem_gb=1.0, budget=None, ecm=Fal
     Stopped if budget ends first, and Locked if another process is factoring here."""
     if ecm is False:
         ecm = find_ecm()
-    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
-    fd = os.open(path + '.lock', os.O_RDWR | os.O_CREAT, 0o644)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(fd)
-        raise Locked('Another rankbound process is factoring in %s. Wait for it, or stop it.' % os.path.dirname(path))
-    try:
+    with runtime.lock(path + '.lock', busy='Another rankbound process is factoring in %s. Wait for it, or stop it.'
+                      % os.path.dirname(path)):
         return _split(path, [int(c) for c in composites], hours, cores, mem_gb, budget or runtime.current(), ecm, log)
-    finally:
-        os.close(fd)
 
 
 def _split(path, composites, hours, cores, mem_gb, budget, ecm, log):
@@ -855,6 +843,17 @@ def _split(path, composites, hours, cores, mem_gb, budget, ecm, log):
 
 
 # ---------- the factor step of a work folder
+
+def factor_composites(state, curve, ecm_hours, cores, budget):
+    """Return curve with its discriminant's composites factored in state; with no ECM hours, raise FactorisationNeeded."""
+    if not curve.composites:
+        return curve
+    if not ecm_hours:
+        raise FactorisationNeeded('The discriminant is not fully factored. Give its prime factors with '
+                                  '--bad-primes.', [{'n': c, 'digits': len(c)} for c in curve.composites])
+    check_composites(curve)
+    return factor_in(state, curve, ecm_hours, cores, 1.0, budget)
+
 
 def check_composites(curve):
     """Raise ValueError unless each composite of curve is above 1 and divides the discriminant."""
@@ -967,8 +966,7 @@ def table_method(row):
     """Return the row's method: its 'method' column, else from the torsion."""
     if row.get('method'):
         return row['method']
-    tor = [int(x) for x in (row.get(COL_TOR) or '').strip('[]').split(',') if x.strip()]
-    return '2-isogeny descent' if any(t % 2 == 0 for t in tor) else 'class group'
+    return '2-isogeny descent' if any(t % 2 == 0 for t in torsion_list(row.get(COL_TOR))) else 'class group'
 
 
 # ---------- the rank lower bound from points
@@ -1025,7 +1023,7 @@ def rkmap(a0, a, P, pts):
     return out
 
 
-def _sig_cubic(a):
+def division_cubic(a):
     """Return the 2-division cubic T in X = 4x."""
     b2, b4, b6, _ = binv(a)
     return [16 * b6, 8 * b4, b2, 1]
@@ -1063,67 +1061,75 @@ SAT_PRIMES = 64             # usable primes past a rank deficit before a combina
 
 
 def rkproof(a0, a, P, r, pts, PR, pmax):
-    """Return (the points on the model a, the first r primes, from PR then below pmax, giving rank r).
-
-    Independent points can be dependent in E(Q)/2E(Q): a combination that stays in the kernel of the 2-signatures
-    is halved over Q and replaces one of its points (2-saturation; the new points span a lattice containing the old)."""
+    """Return (the points on the model a, the first r primes, from PR then below pmax, giving rank r)."""
     Q = rkmap(a0, a, P, pts)
     if r == 0:
         return Q, []
-    for _ in range(4 * r + 4):                  # each halving at least doubles the covolume's 2-part: few rounds
-        keep, c = _signatures(a, Q, r, PR, pmax, SAT_PRIMES)
+    return saturate(a, [], Q, lambda R, slack: _signatures(a, R, r, PR, pmax, slack))
+
+
+def saturate(a, gens, pts, scan):
+    """Return (pts, 2-saturated where needed, the primes of scan(gens + pts, None)).
+
+    scan(R, slack) is (primes, a kernel combination of R as a bitmask or None). Independent points can be dependent
+    in E(Q)/2E(Q): a combination with a point of pts in it is halved over Q and replaces its first such point, so the
+    new points with gens span a lattice containing the old."""
+    for _ in range(4 * len(pts) + 4):           # each halving at least doubles the covolume's 2-part: few rounds
+        R = gens + pts
+        keep, c = scan(R, SAT_PRIMES)
         if c is None:
-            return Q, keep
-        H = _halve(a, _combination(a, Q, c))
+            return pts, keep
+        mine = [i - len(gens) for i in range(len(gens), len(R)) if c >> i & 1]
+        H = _halve(a, _combination(a, R, c)) if mine else None
         if H is None:                           # not a double: only the full search can tell
-            return Q, _signatures(a, Q, r, PR, pmax, None)[0]
-        i = (c & -c).bit_length() - 1
-        Q = Q[:i] + [H] + Q[i + 1:]
-    return Q, _signatures(a, Q, r, PR, pmax, None)[0]
+            break
+        pts = pts[:mine[0]] + [H] + pts[mine[0] + 1:]
+    return pts, scan(gens + pts, None)[0]
 
 
-def _signatures(a, Q, r, PR, pmax, slack):
-    """Return (the primes, from PR then below pmax, whose 2-signatures raise the rank, at most r of them; a kernel
-    combination as a bitmask, or None): the combination once the rank is short of r after slack more usable primes."""
-    D = cinv(a)[2]
-    T = _sig_cubic(a)
-    rows, keep, seen, extra = [], [], set(), 0
-    for p in itertools.chain(PR, _fallback_primes(pmax, set(PR))):
+def scan_primes(D, PR, top, n, rows, slack):
+    """Return (the primes, from PR then below top, whose rows raise the rank; whether it reached n; a kernel
+    combination as a bitmask, or None).
+
+    rows(p) is p's rows (ints), or None if p is not usable; p < 3, composite or dividing D is skipped. The combination
+    comes once the rank is short of n after slack usable primes in a row that do not raise it."""
+    if n == 0:
+        return [], True, None
+    basis, keep, seen, idle = {}, [], set(), 0
+    for p in itertools.chain(PR, _fallback_primes(top, set(PR))):
         if p in seen:
             continue
         seen.add(p)
         if p < 3 or not arith.is_prime(p) or D % p == 0:
             continue
-        e = _sig_root(T, p)
-        if e is None:
+        vs = rows(p)
+        if vs is None:
             continue
-        v = sum(_sig_value(z, p, e) << i for i, z in enumerate(Q))
-        if arith.insert(rows, v):
+        grew = False
+        for v in vs:
+            grew |= arith.insert(basis, v)
+        if grew:
             keep.append(p)
-            extra = 0
-        if len(keep) == r:
-            break
-        extra += 1
-        if slack is not None and extra >= slack:     # short of r after slack primes in a row: a kernel combination
-            return keep, _kernel(rows, r)
-    return keep, None
+            idle = 0
+            if len(basis) == n:
+                return keep, True, None
+        else:
+            idle += 1
+            if slack is not None and idle >= slack:
+                return keep, False, arith.right_kernel(basis.values(), n)[0]
+    return keep, False, None
 
 
-def _kernel(rows, r):
-    """Return a nonzero c in F_2^r (a bitmask) with <c, v> = 0 for every row v, rows of rank < r."""
-    piv = {}                                    # reduced echelon form: pivot bit -> row
-    for v in rows:
-        for b, w in piv.items():
-            if v >> b & 1:
-                v ^= w
-        if v:
-            b = v.bit_length() - 1
-            for k in piv:
-                if piv[k] >> b & 1:
-                    piv[k] ^= v
-            piv[b] = v
-    f = next(i for i in range(r) if i not in piv)
-    return (1 << f) | sum(1 << b for b, w in piv.items() if w >> f & 1)
+def _signatures(a, Q, r, PR, pmax, slack):
+    """Return (the primes, from PR then below pmax, whose 2-signatures raise the rank, at most r of them; a kernel
+    combination as a bitmask, or None): the combination once the rank is short of r after slack more usable primes."""
+    T = division_cubic(a)
+
+    def rows(p):
+        e = _sig_root(T, p)
+        return None if e is None else [sum(_sig_value(z, p, e) << i for i, z in enumerate(Q))]
+    keep, _, c = scan_primes(cinv(a)[2], PR, pmax, r, rows, slack)
+    return keep, c
 
 
 def _combination(a, Q, c):
@@ -1151,8 +1157,10 @@ def _halve(a, R):
                 continue
             u = a1 * x + a3
             disc = u * u + 4 * (x ** 3 + a2 * x * x + a4 * x + a6)
+            if disc < 0:
+                continue
             sn, sd = math.isqrt(disc.numerator), math.isqrt(disc.denominator)
-            if disc < 0 or sn * sn != disc.numerator or sd * sd != disc.denominator:
+            if sn * sn != disc.numerator or sd * sd != disc.denominator:
                 continue
             H = (x, (-u + Fraction(sn, sd)) / 2)
             D = add(a, H, H)
@@ -1201,24 +1209,6 @@ def _smooth_part(x, m):
     return part
 
 
-def _coprime_base(xs):
-    """Return a coprime base of the integers > 1 in xs."""
-    base = sorted({x for x in xs if x > 1})
-    while True:
-        for i in range(len(base)):
-            for j in range(i):
-                d = math.gcd(base[i], base[j])
-                if d > 1:
-                    rest = [b for k, b in enumerate(base) if k not in (i, j)]
-                    base = sorted(set(rest) | {x for x in (d, base[i] // d, base[j] // d) if x > 1})
-                    break
-            else:
-                continue
-            break
-        else:
-            return base
-
-
 def _large_scaling(m, g, c6, D, L):
     """Return the part at the primes of m (all >= L > 3) of the scaling u, u^12 | g.
 
@@ -1226,7 +1216,7 @@ def _large_scaling(m, g, c6, D, L):
     unless some v_p(b) >= ceil(12 / (e % 12)), impossible for b < L^ceil(12 / (e % 12)); else b is factored."""
     parts = [_smooth_part(x, m) for x in (c6, D, g) if x]
     u = 1
-    for b in _coprime_base([m] + parts):
+    for b in arith.coprime([m] + parts):
         k = 2
         while L ** k <= b:
             r = arith.iroot(b, k) if arith.is_prime(k) else None
@@ -1280,6 +1270,8 @@ def minimal(a, primes=()):
     """Return (the reduced minimal model, [u, r, s, t] from a to it), memoised within analysis()."""
     a = [int(x) for x in a]
     primes = sorted({int(p) for p in primes})
+    if primes and primes[0] < 2:
+        raise ValueError('The prime %d is below 2.' % primes[0])
     return _analysed('minimal', (tuple(a), tuple(primes)), lambda: _minimal(a, primes))
 
 
@@ -1681,13 +1673,10 @@ def int_roots(f):
         f = f[1:]
     if len(f) <= 1:
         return out
-    # arith.root_bound_bits: every root has |z| < 2^(e + 1)
-    d, lead = len(f) - 1, abs(f[-1]).bit_length()
-    e = max([0] + [-((lead - 1 - abs(c).bit_length()) // (d - i)) for i, c in enumerate(f[:-1]) if c])
-    bound = 1 << (e + 1)
+    bound = 1 << arith.root_bound_bits(f)
     p = 5
     while f[-1] % p == 0 or len(arith.pgcd(arith.pmod(f, p), arith.pmod(arith.pderiv(f), p), p)) > 1:
-        p = next(q for q in range(p + 1, 10 ** 6) if all(q % d for d in range(2, int(q ** 0.5) + 1)))
+        p = arith.next_prime(p + 1)
     k = 1
     while p ** k <= 2 * bound:
         k += 1

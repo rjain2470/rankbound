@@ -6,7 +6,7 @@ import multiprocessing as mp, os, shutil, subprocess, tempfile, time, unittest
 from unittest import mock
 from rankbound import (Locked, RankboundError, TimeLimit, curve as cv, descent, linalg, rankbound, runner, runtime, selmer,
                        sieve)
-from helpers import PKG, run_route
+from helpers import PKG, roots, run_route
 from rankbound.runtime import read_json, write_json
 
 SIEVE = os.path.join(PKG, 'sieve')
@@ -354,7 +354,7 @@ class TestRoots(unittest.TestCase):
             r = subprocess.run([SIEVE, 'roots', '-1,-1,0,1', '30', out], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
             want = ['%d: %s\n' % (p, ','.join(map(str, rs))) for p in range(2, 31)
-                    if all(p % q for q in range(2, p)) for rs in [sieve.roots([-1, -1, 0, 1], p)] if rs]
+                    if all(p % q for q in range(2, p)) for rs in [roots([-1, -1, 0, 1], p)] if rs]
             with open(out) as f:
                 self.assertEqual([l for l in f if not l.startswith('#')], want)
             for bad in ('-1', 'x', '', '4294967296'):

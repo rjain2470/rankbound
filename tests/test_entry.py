@@ -9,7 +9,7 @@ from unittest import mock
 
 import rankbound
 from rankbound import cli, core, runner, runtime
-from rankbound.core import FORMAT2
+from rankbound.core import TWO_ISOGENY
 from rankbound import curve as cv
 from rankbound.core import UNCONDITIONAL, ProofData, Stopped, Verdict
 from rankbound.messages import text
@@ -40,7 +40,7 @@ class Route(runtime.Folder):
             raise Stopped(req.output, outcome=step[1], reason='It needs 30 hours on 64 cores.' if step[1] != 'stopped'
                           else None)
         path = os.path.join(req.output, req.name + '.witness.json')
-        data = {'format': FORMAT2, 'S': step[1]}
+        data = {'format': TWO_ISOGENY, 'S': step[1]}
         if step[0] == 'wrote':
             runtime.write_json(path, data)
             data = None
@@ -199,7 +199,7 @@ class TestRunner(Base):
             res = rankbound.rankbound(E1, compute=True, workdir=os.path.join(self.d, 'w'))
         self.assertEqual((order, res.rank_bound, res.checked), (['write', 'check'], 1, True))
         with open(res.witness) as f:
-            self.assertEqual(json.load(f), {'format': FORMAT2, 'S': 1})
+            self.assertEqual(json.load(f), {'format': TWO_ISOGENY, 'S': 1})
         Route.plan = [('wrote', 0)]                     # a route that wrote it (data None): not written again
         with mock.patch.object(witness, 'write', side_effect=AssertionError('written twice')):
             self.assertEqual(rankbound.rankbound(E1, compute=True, workdir=os.path.join(self.d, 'w2')).rank_bound, 0)

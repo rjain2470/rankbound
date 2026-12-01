@@ -176,8 +176,8 @@ static void ech_add(Ech *e, u64 lo, u64 hi) {
 static uint32_t nvec, vcap; static uint32_t **vec, *vlen;
 static void addvec(uint32_t *ids, uint32_t n) {
   if (nvec == vcap) { vcap = vcap ? 2 * vcap : 64; vec = chk(realloc(vec, vcap * sizeof *vec), vcap * sizeof *vec, "vectors");
-                      vlen = chk(realloc(vlen, vcap * 4), vcap * 4, "vectors"); }
-  vec[nvec] = chk(malloc((n ? n : 1) * 4), (size_t)n * 4, "vectors"); memcpy(vec[nvec], ids, (size_t)n * 4); vlen[nvec++] = n;
+                      vlen = chk(realloc(vlen, (size_t)vcap * 4), (size_t)vcap * 4, "vectors"); }
+  vec[nvec] = chk(malloc((size_t)(n ? n : 1) * 4), (size_t)n * 4, "vectors"); memcpy(vec[nvec], ids, (size_t)n * 4); vlen[nvec++] = n;
 }
 
 /* One run of block Lanczos from the seed.  Returns the number of vectors found (0: a breakdown); *it: iterations. */
@@ -365,7 +365,8 @@ int main(int argc, char **argv) {
     if (!found && !nempty) { fprintf(stderr, "f2kernel: no vectors after %d tries\n", tries); return 5; }
     if (!found) { fprintf(stderr, "f2kernel: no vectors after %d tries; only the %u empty rows\n", tries, nempty); status = "partial"; }
   }
-  char tmpfn[4096]; snprintf(tmpfn, sizeof tmpfn, "%s.tmp", argv[2]);
+  char tmpfn[4096]; int n_ = snprintf(tmpfn, sizeof tmpfn, "%s.tmp", argv[2]);
+  if (n_ < 0 || (size_t)n_ >= sizeof tmpfn) { fprintf(stderr, "path too long: %s...\n", tmpfn); return 2; }
   FILE *g = fopen(tmpfn, "wb"); if (!g) { perror(tmpfn); return 2; }
   if (fwrite(&nvec, 4, 1, g) != 1) { perror(tmpfn); return 2; }
   for (uint32_t k = 0; k < nvec; k++)

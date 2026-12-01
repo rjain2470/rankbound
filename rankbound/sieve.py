@@ -5,14 +5,13 @@ folder, so a run resumes, and shards (--shard K/N) sieve shares of one folder.
 """
 from types import SimpleNamespace
 import contextlib, copy, dataclasses, glob, gzip, hashlib, json, lzma, math, os, re, shutil, signal, \
-    subprocess, tempfile, threading, time, zlib
+    subprocess, sys, tempfile, threading, time, zlib
 from collections import namedtuple
-from . import arith, field as fld, linalg
-from .core import FORMAT4, FORMAT5, FORMATS3, Locked, MAX_DIGITS, RankboundError, Stopped, Usage
+from . import arith, field as fld, linalg, runtime
+from .core import FINAL, OTHER_SELMER, SELMER_UNPACKED, Locked, MAX_DIGITS, RankboundError, Stopped, Usage
 from .runtime import DETAIL, read_json, say, write_json
 from .messages import core_hours, duration, plural, text
-from .witness import FORMAT6
-from . import runtime
+from .witness import SELMER_NORM_KERNEL
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -23,19 +22,11 @@ KAPPA = 0.91            # relations needed ~ KAPPA * pi(2^lpb) - free relations
 LPB_SLACK = 1.25        # the lowest lpb within 25% of the cheapest sieve time
 DUP = 0.9               # production rate = trial rate * DUP (duplicates across special-q)
 LPB_MIN = 14            # the least lpb
-LPB_MAX = 29            # the largest lpb the trial tries
+LPB_MAX = 29            # the cap on the trial's steps up and on a re-tune; the trial's start (ceil(log2 GB) + 4)
+                        # and its lpb + 2 are not capped
 COEF_BITS = 447         # sieve.c's big has 8 limbs and parses below 2^448
 SUPPLY_MIN = 1.0        # special-q below 2^lpb must supply the relations
 N_TRIAL = (21, 23, 25)  # the log2 positions per special-q that the trial compares
-
-
-def roots(f, p):
-    """Return the distinct roots of F mod p in P^1(F_p), with r = p for (1:0)."""
-    c0, c1, c2, c3 = (c % p for c in f)
-    rs = [r for r in range(p) if (((c3 * r + c2) * r + c1) * r + c0) % p == 0]
-    if c3 == 0:
-        rs.append(p)
-    return rs
 
 
 def write_poly(F, path):
@@ -45,27 +36,22 @@ def write_poly(F, path):
         with open(path) as fo:
             if fo.read() == txt:
                 return
-    tmp = '%s.tmp%d' % (path, os.getpid())
-    with open(tmp, 'w') as fo:
-        fo.write(txt)
-    os.replace(tmp, path)
+    runtime.write_bytes(path, txt.encode())
 
 
 def factor_base(state, poly, lim):
     """Return the gzipped factor base of poly up to lim in makefb's format (projective roots as r = p)."""
     roots = os.path.join(state, '%s.lsroots_%d' % (poly, lim))
     if not os.path.exists(roots):
-        tmp = '%s.tmp%d' % (roots, os.getpid())
-        rc, _, err = runtime.run([BIN, 'roots', poly_file(os.path.join(state, poly + '.poly'))[0], str(lim), tmp])
-        if rc:
-            raise RuntimeError('sieve roots failed: %s' % err.strip())
-        os.replace(tmp, roots)
+        with runtime.atomic_path(roots) as tmp:
+            rc, _, err = runtime.run([BIN, 'roots', poly_file(os.path.join(state, poly + '.poly'))[0], str(lim), tmp])
+            if rc:
+                raise RuntimeError('sieve roots failed: %s' % err.strip())
     fb0 = roots + '.gz'
     if not os.path.exists(fb0):
-        tmp = '%s.tmp%d.gz' % (roots, os.getpid())
-        with open(roots, 'rb') as f, gzip.open(tmp, 'wb', compresslevel=1) as g:
+        with open(roots, 'rb') as f, runtime.atomic_file(fb0) as o, \
+                gzip.GzipFile(filename='', mode='wb', fileobj=o, mtime=0, compresslevel=1) as g:
             shutil.copyfileobj(f, g)
-        os.replace(tmp, fb0)
     return fb0
 
 
@@ -93,13 +79,14 @@ class LSieve:
         self.servers = []
         self.wake = threading.Event()
 
-    def prepare(self, state, prm, poly):
-        """Return (the polynomial file, the gzipped factor base for the free relations, None)."""
-        return os.path.join(state, poly + '.poly'), factor_base(state, poly, prm['lim0']), None
+    @staticmethod
+    def prepare(state, prm, poly):
+        """Return (the polynomial file, the gzipped factor base for the free relations)."""
+        return os.path.join(state, poly + '.poly'), factor_base(state, poly, prm['lim0'])
 
     def start_slice(self, state, prm, poly, q0, q1):
         """Start sieving [q0, q1) of poly on an idle process, or a new one, and return the Slice."""
-        pp, fb0, _ = self.prepare(state, prm, poly)
+        pp, fb0 = self.prepare(state, prm, poly)
         for s in self.servers:
             if s.p.poll() is not None:
                 runtime.reap(s.p)
@@ -128,12 +115,20 @@ class Server:
 
     def __init__(self, c, poly, wake):
         self.poly, self.wake, self.cur = poly, wake, None
+        self.lock = threading.Lock()        # cur and dead change together: a slice is never left with no reader
+        self.dead = False                   # the reader has ended
         self.p = spawn(c, stdout=subprocess.PIPE, stdin=subprocess.PIPE)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
     def sieve(self, q0, q1):
-        s = self.cur = Slice(self)
+        s = Slice(self)
+        with self.lock:
+            if self.dead:                   # exited while it looked idle (poll() can lag the reader's wait())
+                s.returncode = self.p.returncode or 1
+                self.wake.set()
+                return s
+            self.cur = s
         try:
             self.p.stdin.write(b'%d %d\n' % (q0, q1)); self.p.stdin.flush()
         except (OSError, ValueError):       # the process has exited; the reader reports it
@@ -147,7 +142,8 @@ class Server:
                 if s is None:
                     continue
                 if l.startswith(b'# done'):
-                    s.returncode, self.cur = 0, None
+                    with self.lock:
+                        s.returncode, self.cur = 0, None
                     self.wake.set()
                 else:
                     s.out.append(l)
@@ -155,9 +151,10 @@ class Server:
         except (OSError, ValueError):       # closed by close(); the slice in progress is dropped
             pass
         self.p.wait()
-        s = self.cur
-        if s is not None:
-            s.returncode, self.cur = self.p.returncode or 1, None
+        with self.lock:
+            s, self.cur, self.dead = self.cur, None, True
+            if s is not None:
+                s.returncode = self.p.returncode or 1
         self.wake.set()
 
     def close(self):
@@ -217,7 +214,7 @@ SAMPLE = re.compile(r'# special-q sample: (\d+) pairs .*?: (\d+) (\d+) (\d+)\), 
 
 def trial(state, prm, poly, nq=10, seed=1):
     """Return the trial's rates at nq special-q pairs (q, r) drawn without replacement from [q0, 2 q0)."""
-    pp, fb0, _ = LSieve().prepare(state, prm, poly)
+    pp, fb0 = LSieve.prepare(state, prm, poly)
     rc, out, err = runtime.run(cmd(pp, fb0[:-3], prm) + ['-q0', str(prm['q0']), '-q1', str(2 * prm['q0']), '-sample',
                                                        str(nq), '-seed', str(seed)])
     if rc:
@@ -229,7 +226,25 @@ def trial(state, prm, poly, nq=10, seed=1):
     pairs, r1, r2, r3, rep, _ = map(int, m.groups())
     n, cpu, k = g['reports'] or 0, max(g['cpu'] or 0, 1e-3), max(pairs, 1)
     return {'rate': n / cpu, 'sec_per_q': cpu / k, 'rels_per_q': n / k, 'pairs': pairs, 'roots': [r1, r2, r3],
-            'repeats': rep, 'seed': seed}
+            'repeats': rep, 'seed': seed, 'distinct': distinct_share(out, prm['q0'], 2 * prm['q0'])}
+
+
+DISTINCT_MIN = 20       # the least relations that measure the distinct share
+
+
+def distinct_share(out, lo, hi):
+    """Return the distinct share of the relations the special-q in [lo, hi) find, from a sample of them, or None.
+
+    A relation with k primes in [lo, hi) is found once from each of them, at most, so the mean of 1/k is at most
+    the share: #7333's sample at lpb 20 gave 0.61 against the 0.9 assumed, and its run 0.37 over all special-q.
+    """
+    n, s = 0, 0.0
+    for l in out.splitlines():
+        if l[:1] in ('', '#') or ':' not in l:
+            continue
+        k = sum(1 for h in set(l.split(':')[1].split(',')) if h and lo <= int(h, 16) < hi)
+        n, s = n + 1, s + 1 / max(k, 1)
+    return round(s / n, 3) if n >= DISTINCT_MIN else None
 
 
 class NoSiever:
@@ -241,7 +256,7 @@ class NoSiever:
             with gzip.open(os.path.join(state, 'slices', 'given.rels.gz'), 'rt') as f:
                 big = {p for l in f for p in linalg.parse_line(l)[2] if p >= prm['lim0']}
             fld.write_split(fld.load(state)['poly'], prm['lim0'], fb0, extra=big)
-        return os.path.join(state, poly + '.poly'), fb0, None
+        return os.path.join(state, poly + '.poly'), fb0
 
     def start_slice(self, state, prm, poly, q0, q1):
         raise RuntimeError('This work folder holds given relations only.')
@@ -270,14 +285,6 @@ def siever(prm):
     return NoSiever() if prm.get('siever') == 'given' else LSieve()
 
 
-def signal_group(p, sig):
-    """Signal a slice's process group, skipping a process that has exited (macOS gives EPERM until it is reaped)."""
-    try:
-        os.killpg(p.pid, sig)
-    except (ProcessLookupError, PermissionError):
-        pass
-
-
 def spawn(cmd, stdout=subprocess.DEVNULL, **kw):
     """Start a siever process in its own group; stderr goes to a file, since an unread pipe could block it."""
     err = tempfile.TemporaryFile()
@@ -302,16 +309,6 @@ def stats_of(txt):
     g = {k: (float(m.group(1)) if m else None) for k, m in ((k, r.search(txt)) for k, r in STAT.items())}
     g['nq'] = round(g['reports'] / g['nq']) if g['reports'] and g['nq'] else None
     return g
-
-
-def relations(lines):
-    """Yield (a, b, [primes of F(a, b)]) from lines of las's output."""
-    for l in lines:
-        if l[0] == '#' or ':' not in l:
-            continue
-        ab, s0 = l.split(':', 2)[:2]
-        a, b = ab.split(',')
-        yield int(a), int(b), [int(h, 16) for h in s0.split(',')] if s0 else []
 
 
 def finish_slice(sdir, name, meta, lines, fp=None):
@@ -390,25 +387,93 @@ def model(lpb, rq, sq):
             'rels_per_q': rq, 'core_hours': round(R / max(rate, 1e-9) / 3600, 4)}
 
 
-SIEVE_MORE = 2.0        # measured ratio of the sieve's CPU to the last check over the model's time (1.05 to 2.2),
-                        # from duplicates, a first bound above the relations needed, and slices in flight
+SIEVE_MORE = 1.4        # the sieve's CPU to the last check over the model's time, from duplicates, a bound above the
+                        # relations needed and slices in flight: the median of 17 runs to their bound on 4-24 cores
+                        # of the HPC (0.92 to 3.46, 11-27)
+CHECK_S = 22.0          # a check's wall seconds at CHECK_RELS relations (11-30 s on 8-24 threads, about the same on
+CHECK_RELS = 240000     # each), scaled by the square of the relations as check_need does
+CHECKS_FIRST = 2        # the checks expected, at the relations needed and NEXT times them (1 to 4 in those runs)
+FIXED_CPU_S = 30.0      # CPU seconds of the field, the witness and the checker, beyond the trial
+FIXED_WALL_S = 60.0     # their wall seconds, with the sieve's last slices (10-90 s in those runs)
 
 
 def sieve_estimate(prm):
-    """Return the estimated sieve core-hours: the model's time to the relations needed, times SIEVE_MORE."""
-    return round(prm['model']['core_hours'] * SIEVE_MORE, 4)
+    """Return the estimated sieve core-hours, unrounded: the model's time to the relations needed, times SIEVE_MORE."""
+    m = prm['model']
+    h = m['relations_needed'] / m['rate'] / 3600 if m.get('rate') else m['core_hours']    # core_hours is rounded
+    return h * SIEVE_MORE
 
 
-def table_params(F):
-    """Return the parameters from the table, or None for a field outside it."""
+def estimate(prm, cores=1):
+    """Return the run's estimate on cores: core-hours of the sieve, the checks, the fixed costs and their total
+    (unrounded), and wall seconds: the trial, the sieve over the cores, the checks and the fixed steps.
+
+    A check holds every core while its dense phase waits on memory, so it costs threads x wall.
+    """
+    c, trial = max(1, int(cores)), prm.get('trial') or {}
+    sieve = sieve_estimate(prm)
+    R = prm['model'].get('relations_needed') or 0
+    check_s = sum(CHECK_S * (R * NEXT ** j / CHECK_RELS) ** 2 for j in range(CHECKS_FIRST)) if R else 0.0
+    e = {'sieve': sieve, 'checks': check_s * c / 3600, 'fixed': ((trial.get('cpu_s') or 0) + FIXED_CPU_S) / 3600}
+    e['total'] = e['sieve'] + e['checks'] + e['fixed']
+    e['wall_s'] = (trial.get('wall_s') or 0) + sieve * 3600 / c + check_s + FIXED_WALL_S
+    return e
+
+
+CHECKS_AHEAD = 4        # the checks after the last one that a default budget covers, at most
+
+
+def budget_ahead(hist, threads, sieve_ch):
+    """Return the core-hours still expected after the last check, or None if it gave no bound.
+
+    That is the sieving and checks until the give-up rule could stop the run if G does not improve (at least one
+    check, at most CHECKS_AHEAD), each check at the last one's cost scaled as check_need, and the fixed costs. The
+    last check, not the dearest scaled: a trimmed check grows slower than the square of the relations (#634).
+    """
+    full = [x for x in hist if x.get('bound') is not None]
+    if not full or hist[-1].get('bound') is None:
+        return None
+    key = cost_key(hist)
+    imp = next(x for x in full if x['bound'] == min(y['bound'] for y in full))
+    stop = GIVE_UP_ABOVE * imp[key]             # the target is not known here: the later of the two rules
+    n = hist[-1]['relations']
+    last = [x for x in hist if x['relations'] == n]
+    per_rel, cost, left = sieve_ch / max(n, 1), hist[-1][key], 0.0
+    for _ in range(CHECKS_AHEAD):
+        n1 = n * NEXT
+        step = per_rel * (n1 - n) + (check_need(last, n1, threads) or 0) * threads / 3600
+        left, n = left + step, n1
+        cost = cost + step if key == 'cost_ch' else n
+        if cost >= stop:
+            break
+    return left + FIXED_CPU_S / 3600
+
+
+def table_params(F, state=None):
+    """Return the parameters from the table, or None for a field outside it.
+
+    With state, the rates are timed here at the table's parameters (10 or 40 special-q, under a second): the
+    table's were measured on other machines, 3-5x too slow on a laptop (11-27).
+    """
     x = F.get('log2_dK', 0) * math.log10(2)
     lpb = max(math.ceil(math.log2(F['GB'])) + TABLE_LPB, LPB_MIN)
     if not TABLE_MIN <= x <= TABLE[-1][0] or F['log2_skew'] > TABLE_SKEW:
         return None
     _, rq, sq, N = next(t for t in TABLE if x <= t[0])
     prm = default_params(lpb, N)
-    prm.update({'polys': {'F': {'weight': 1.0, 'sec_per_q': sq}}, 'trial': {'cpu_s': 0.0, 'table': True},
-                'model': model(lpb, rq, sq)})
+    trial = {'cpu_s': 0.0, 'table': True}
+    if state is not None:
+        T = Trial(state, F)
+        try:
+            t = T.rate(prm)
+        except RuntimeError as e:           # the table's rates stand
+            DETAIL.info('The timing at the table\'s parameters failed: %s' % e)
+            t = None
+        trial['cpu_s'] = round(T.cpu, 1)
+        if t is not None and t['rate'] > 0:
+            rq, sq = t['rels_per_q'], t['sec_per_q']
+            trial['timed'] = t
+    prm.update({'polys': {'F': {'weight': 1.0, 'sec_per_q': sq}}, 'trial': trial, 'model': model(lpb, rq, sq)})
     return prm
 
 
@@ -422,7 +487,7 @@ def tune(state, F, mem_gb=1.0, lpb_min=None, trial=False):
     if bits > COEF_BITS:
         raise RuntimeError(text('poly_big', bits=bits))
     t0 = time.time()
-    prm = None if trial or lpb_min else table_params(F)
+    prm = None if trial or lpb_min else table_params(F, state)
     if prm is not None:
         DETAIL.info('Sieve parameters from the table: lpb %d, 2^%d positions per special-q.' % (prm['lpb0'], prm['N']))
     else:
@@ -453,8 +518,11 @@ def trial_params(state, F, lpbA, mem_gb, lpb_min=None):
         if 2 ** lpb > F['GB'] * 2 and lpb >= LPB_MIN:
             B[lpb] = T.rate(default_params(lpb))
     # An lpb whose trial found no relation is no candidate.  Only the band [2^(lpb-1), 2^lpb) counts toward supply:
-    # with lim0 = 2^lpb the special-q below it give mostly duplicates, and counting them let a sieve dry up.
-    supply = lambda l: B[l]['rels_per_q'] * (li(2 ** l) - li(2 ** (l - 1))) * DUP / need(l)
+    # with lim0 = 2^lpb the special-q below it give mostly duplicates, and counting them let a sieve dry up.  The
+    # distinct share is the trial's where it measured one; the cost keeps DUP, which SIEVE_MORE was fitted with.
+    def supply(l, t=None):
+        t = B[l] if t is None else t
+        return t['rels_per_q'] * (li(2 ** l) - li(2 ** (l - 1))) * (t.get('distinct') or DUP) / need(l)
     ok = lambda l: B[l]['rate'] > 0 and supply(l) >= SUPPLY_MIN and l >= (lpb_min or 0)
     while not any(ok(l) for l in B):
         top = max(B) + 2
@@ -465,20 +533,23 @@ def trial_params(state, F, lpbA, mem_gb, lpb_min=None):
     # The lowest lpb within LPB_SLACK of the cheapest: fewer relations make a smaller matrix.
     lpb = min(l for l in cost if cost[l] <= LPB_SLACK * min(cost.values()))
     C = {N: B[lpb] if N == 23 else T.rate(default_params(lpb, N)) for N in N_TRIAL if proc_gb(default_params(lpb, N)) <= mem_gb}
-    N = max(C, key=lambda n: C[n]['rate'])
+    # The fastest N that supplies the relations too (#7333: N 21 had 2.1 relations per special-q, and ran dry).
+    fed = [n for n in C if supply(lpb, C[n]) >= SUPPLY_MIN]
+    N = max(fed, key=lambda n: C[n]['rate']) if fed else max(C, key=lambda n: supply(lpb, C[n]))
     prm = default_params(lpb, N)
     prm.update({
         'polys': {'F': {'weight': 1.0, 'sec_per_q': C[N]['sec_per_q']}},
         'trial': {'lpb_A': lpbA, 'lpb_min': lpb_min, 'B': {str(k): v for k, v in B.items()}, 'C': {str(k): v for k, v in C.items()},
                   'cpu_s': round(T.cpu, 1)},
-        'model': dict(model(lpb, C[N]['rels_per_q'], C[N]['sec_per_q']), supply=round(supply(lpb), 2)),
+        'model': dict(model(lpb, C[N]['rels_per_q'], C[N]['sec_per_q']), supply=round(supply(lpb, C[N]), 2),
+                      distinct=C[N].get('distinct')),
     })
     return prm
 
 
 # ---------- given relations
 
-FORMATS = FORMATS3 + (FORMAT4, FORMAT5, FORMAT6)     # witnesses whose relations can be given
+FORMATS = OTHER_SELMER + (SELMER_UNPACKED, SELMER_NORM_KERNEL)     # files whose relations can be given
 INT = r'(0|-?[1-9][0-9]*)'
 GIVEN_RE = re.compile(INT + ',' + INT + r'(?::((?:[1-9a-f][0-9a-f]*(?:,[1-9a-f][0-9a-f]*)*)?))?')
 FREE = re.compile(r'f:[1-9][0-9]*')
@@ -926,6 +997,7 @@ class State:
         self.sdir = os.path.join(path, 'slices')
         os.makedirs(self.sdir, exist_ok=True)
         self._fp = None
+        self._ends = {}             # name -> (its manifest's identity, the q1 its record gives)
 
     @property
     def fp(self):
@@ -936,6 +1008,40 @@ class State:
     def done(self, name):
         """Return whether the slice name is committed."""
         return os.path.exists(runtime.manifest_path(self.sdir, name))
+
+    def end(self, name, q1):
+        """Return the end of the special-q range the committed slice name covered: its record's q1, else q1."""
+        try:
+            st = os.stat(runtime.manifest_path(self.sdir, name))
+        except OSError:
+            return q1
+        k = (st.st_mtime_ns, st.st_ino)
+        c = self._ends.get(name)
+        if c is None or c[0] != k:
+            try:
+                e = read_json(os.path.join(self.sdir, name + '.json')).get('q1')
+            except (OSError, ValueError, AttributeError):
+                e = None
+            c = self._ends[name] = (k, e)
+        e = c[1]
+        return e if isinstance(e, int) and not isinstance(e, bool) else q1
+
+    def pieces(self, poly, q0, q1, done=None):
+        """Return (the committed slices of the scheduled [q0, q1) of poly, the start of the rest or None).
+
+        A slice stopped at e < q1 covers [q0, e); the rest is the slice named after e, so it belongs to the same
+        schedule entry and shard.
+        """
+        names, lo = [], q0
+        while True:
+            name = slice_name(poly, lo)
+            if not (name in done if done is not None else self.done(name)):
+                return names, lo
+            names.append(name)
+            e = self.end(name, q1)
+            if not lo < e < q1:
+                return names, None
+            lo = e
 
     def finished(self):
         return sorted(os.path.basename(p)[:-len('.manifest.json')]
@@ -965,10 +1071,7 @@ class State:
 
     def clear_stop(self):
         """Remove STOP and the 2-descent's checkpoint, so the sieve goes on."""
-        runtime.invalidate(self.path, 'selmer')
-        for f in ('STOP', 'selmer.json'):
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(os.path.join(self.path, f))
+        drop_artifact(self.path, 'selmer', 'STOP', 'selmer.json')
 
     # ---- params.json, history.json
 
@@ -1063,7 +1166,12 @@ class State:
     def given(self):
         """Return the digest of the given relations, or None."""
         p = os.path.join(self.sdir, GIVEN + '.json')
-        return read_json(p).get('given') if self.done(GIVEN) and os.path.exists(p) else None
+        if not (self.done(GIVEN) and os.path.exists(p)):
+            return None
+        try:
+            return read_json(p).get('given')
+        except (OSError, ValueError, AttributeError):
+            raise RankboundError(text('damaged', file=p, file2=os.path.join(self.sdir, GIVEN + '.rels.gz')))
 
     def write_given(self, lines, digest):
         """Commit the given relations as the slice given."""
@@ -1089,7 +1197,12 @@ def open_state(S):
 # ---------- the checks
 
 class DriedUp(RuntimeError):
-    """The sieve dried up before the excess turned positive; the job re-tunes at a larger lpb."""
+    """The sieve dried up before the excess turned positive, or above the characters' bound; the job re-tunes at a
+    larger lpb.  With plateau, the dry check's bound stands as a plateau if lpb cannot go higher."""
+
+    def __init__(self, msg, plateau=False):
+        super().__init__(msg)
+        self.plateau = plateau
 
 
 UNTRIMMED_S = 60                # checks are untrimmed while the dense phase is estimated at most this many seconds
@@ -1109,7 +1222,10 @@ def load_order(S, prm, first=frozenset()):
     if prm.get('siever') == 'given':
         yield from S.finished()
         return
-    names = [slice_name(poly, q0) for _, poly, q0, _ in schedule(prm)]
+    done, names = set(S.finished()), []
+    for _, poly, q0, q1 in schedule(prm):
+        got, lo = S.pieces(poly, q0, q1, done)
+        names += got if lo is None else got + [slice_name(poly, lo)]
     mine = set(names)
     yield from (n for n in S.finished() if n not in mine)     # the given ones, and those from before a re-tune
     yield from (n for n in names if n in first)
@@ -1126,11 +1242,12 @@ class Solver:
     sieve_ch = 0.0                # the sieve's core-hours at the last check
     late_need = None              # a late solve: f2elim's estimate of its seconds (0: unknown)
     had = None                    # the seconds the last solve had when it started (None: no limit)
+    solve_kw = {}                 # whether the last solve had characters, and its dense limits: _keep records them
 
     def __init__(self, S, F, small, prm, norm=None):
         self.S, self.prm, self.F = S, prm, F
         self.M = linalg.Matrix(F, small, folder=S.path)
-        pp, fb0, _ = siever(prm).prepare(S.path, prm, 'F')
+        _, fb0 = siever(prm).prepare(S.path, prm, 'F')
         top = 2 ** prm['lpb0']
         if prm.get('siever') == 'given':      # its split file has every free relation
             top = math.inf
@@ -1197,11 +1314,12 @@ class Solver:
         """Return the characters above every relation's primes (none for given relations)."""
         if math.isinf(self.top):
             return []
-        return linalg.characters([int(x) for x in self.F['poly']], max(self.top, self.M.maxp))
+        return linalg.characters([int(x) for x in self.F['poly']], max(self.top, self.M.maxp), skip=self.M.above)
 
     def solve(self, work, keep, name='elim', chars=(), **kw):
         b = self.budget if self.budget is not None else runtime.current()
         self.had = b.left()
+        self.solve_kw = dict(kw, chars=bool(chars))
         return linalg.solve(self.M, work, self.target, gate=True, keep=keep, threads=self.threads, others=self.pids,
                             budget=b, name=name, chars=chars, **kw)
 
@@ -1254,6 +1372,10 @@ class Solver:
         if dry and out is None:
             if r.bound is None:
                 raise DriedUp(text('too_few'))
+            e = self.hist[-1]
+            if e.get('lb') is not None and e['bound'] > e['lb'] and self.prm.get('siever') != 'given' and \
+                    self.prm['lpb0'] + 2 <= LPB_MAX:        # the schedule ran dry above the characters' bound
+                raise DriedUp(text('too_few'), plateau=True)
             out = 'plateau'
         return out
 
@@ -1290,11 +1412,13 @@ class Solver:
         if all(os.path.exists(x) for x in (r.ops, r.piv, r.vs)):
             rec = read_json(r.ops[:-len('.ops')] + '.json', None)
             for a, b in ((r.ops, best + '.ops'), (r.piv, best + '.piv'), (r.vs, best + '.vs')):
-                shutil.copyfile(a, b + '.tmp')
-                os.replace(b + '.tmp', b)
+                with runtime.atomic_path(b) as tmp:
+                    shutil.copyfile(a, tmp)
             r = dataclasses.replace(r, ops=best + '.ops', piv=best + '.piv', vs=best + '.vs')
             if rec is not None:
-                write_json(best + '.json', dict(rec, keep=keep, shrunk=False), None)
+                kw = self.solve_kw      # so the certify solves alike and reuses the record
+                solve = {'chars': bool(kw.get('chars')), 'dense_s': kw.get('dense_s'), 'dense_cap_mb': kw.get('dense_cap_mb')}
+                write_json(best + '.json', dict(rec, keep=keep, shrunk=False, solve=solve), None)
         self.last = r
         self.last_rows = len(self.M.rows)
         runtime.write_bytes(os.path.join(work, 'order.txt'), ''.join(n + '\n' for n in self.order).encode())
@@ -1319,6 +1443,7 @@ class Solver:
                 raise Stopped(self.S.path)
             if r.bound == self.last.bound:
                 self.last = None
+                self.solve_kw = {}
                 self._keep(r, work, keep)
                 self.last_rows = len(P.rows)
                 break
@@ -1347,8 +1472,8 @@ POLL = 2                # seconds between a shard's checks of the folder
 def slice_failed(h):
     """Raise for a slice whose siever exited nonzero."""
     err, rc = h.error(), h.poll()
-    raise RuntimeError(text('failed', program='The siever', reason=next(
-        (l.strip() for l in reversed(err.splitlines()) if l.strip()), 'It exited with status %d.' % rc)))
+    raise RuntimeError(text('failed', program='The siever',
+                            reason=linalg.last_line(err, 'It exited with status %d.' % rc)))
 
 
 STOP_WAIT = 5.0          # seconds the slices in progress have to report at a stop
@@ -1364,10 +1489,12 @@ def save_slices(S, running, wait=STOP_WAIT):
     t = time.monotonic()
     while any(h.poll() is None for h in running) and time.monotonic() - t < wait:
         time.sleep(0.05)
-    for h, (poly, q0, q1) in list(running.items()):
+    for h, (poly, q0, q1, _) in list(running.items()):
         if h.poll() == 0:
             try:
-                S.finish_slice(poly, q0, h.end(q1), h.lines())
+                end = h.end(q1)
+                if end > q0:            # a stop at q0 covered no special-q whole: [q0, q1) is sieved again
+                    S.finish_slice(poly, q0, end, h.lines())
             finally:
                 h.release()
                 del running[h]
@@ -1391,7 +1518,7 @@ def sieve_run(state, jobs=1, shard=(0, 1), budget=None, window=None, meter=None,
     b = runtime.current() if budget is None else budget
     k, n = shard
     S = State(state)
-    lk = S.lock('shard%d_%d.lock' % (k, n), wait=1.5)
+    lk = S.lock(shard_lock(k, n), wait=1.5)
     # A local run holds sieve.lock alone; the shards share it.
     try:
         lks = S.lock('sieve.lock', shared=n > 1)
@@ -1399,7 +1526,7 @@ def sieve_run(state, jobs=1, shard=(0, 1), budget=None, window=None, meter=None,
         os.close(lk)
         raise
     solver = n == 1
-    running = {}            # Slice -> (poly, q0, q1)
+    running = {}            # Slice -> (poly, q0, q1, whether a whole scheduled slice)
     outcome = V = sv = None
     nxt = math.inf
     solved, save = False, True          # a check finished in this run; keep the slices in progress at the end
@@ -1442,7 +1569,7 @@ def sieve_run(state, jobs=1, shard=(0, 1), budget=None, window=None, meter=None,
                 if window is not None and (pending or left is not None and left >= FRESH * window):
                     too_long(None)
                     if not best():
-                        raise runtime.final_stop(state, 'too_long', too_long_text(None, window, jobs))
+                        raise Stopped(state, outcome='too_long', reason=too_long_text(None, window, jobs))
 
             def check(dry, pending=False):
                 """Run a check on the loaded relations; return its outcome, 'later' or None.
@@ -1485,6 +1612,10 @@ def sieve_run(state, jobs=1, shard=(0, 1), budget=None, window=None, meter=None,
                     raise
                 if oc != 'late' and announced:
                     solved = True
+                if oc is None and announced and meter is not None:     # a default budget covers the checks ahead
+                    ahead = budget_ahead(V.hist, jobs, getattr(V, 'sieve_ch', 0.0))
+                    if ahead is not None:
+                        meter.raise_budget(meter.core_hours() + ahead)
                 if oc == 'late':
                     need = V.late_need or 0
                     if window is not None and (pending or need > window or V.had is not None and V.had >= FRESH * window):
@@ -1539,8 +1670,9 @@ def sieve_run(state, jobs=1, shard=(0, 1), budget=None, window=None, meter=None,
                         sched = None
                         break
                     j, poly, q0, q1 = x
-                    if not S.done(slice_name(poly, q0)):
-                        running[sv.start_slice(state, prm, poly, q0, q1)] = (poly, q0, q1)
+                    lo = S.pieces(poly, q0, q1)[1]
+                    if lo is not None:
+                        running[sv.start_slice(state, prm, poly, lo, q1)] = (poly, lo, q1, lo == q0)
                 if sched is None and not running:
                     if V is not None:           # the last check
                         V.load()
@@ -1548,12 +1680,14 @@ def sieve_run(state, jobs=1, shard=(0, 1), budget=None, window=None, meter=None,
                     break
                 sv.wait()                       # until a slice may have finished
                 for h in [h for h in running if h.poll() is not None]:
-                    poly, q0, q1 = running.pop(h)
+                    poly, q0, q1, whole = running.pop(h)
                     try:
                         if h.poll():
                             slice_failed(h)
                         else:
-                            count_slice(tally, S.finish_slice(poly, q0, q1, h.lines())[1])
+                            found = S.finish_slice(poly, q0, q1, h.lines())[1]
+                            if whole:       # a short rest would look like a dry sieve
+                                count_slice(tally, found)
                     finally:
                         h.release()
                     fresh = True
@@ -1643,16 +1777,22 @@ class Count:
         return new / n if n else DUP
 
 
+def shard_lock(j, n):
+    return 'shard%d_%d.lock' % (j, n)
+
+
+def shard_busy(S, j, n):
+    """Return whether shard j of n is running (holds its lock)."""
+    try:
+        os.close(S.lock(shard_lock(j, n)))
+        return False
+    except Locked:
+        return True
+
+
 def shards_running(S, k, n):
     """Return the number of other shards running."""
-    busy = 0
-    for j in range(n):
-        if j != k:
-            try:
-                os.close(S.lock('shard%d_%d.lock' % (j, n)))
-            except Locked:
-                busy += 1
-    return busy
+    return sum(shard_busy(S, j, n) for j in range(n) if j != k)
 
 
 def shard_done(S, k, n, nxt, count, running=()):
@@ -1683,15 +1823,42 @@ def due_slices(S, V, nxt):
 def others_left(S, prm, k, n):
     """Return the other shards with unfinished slices, as (running, not running)."""
     done = set(S.finished())
-    left = sorted({j % n for j, poly, q0, _ in schedule(prm) if j % n != k and slice_name(poly, q0) not in done})
-    busy, idle = [], []
-    for j in left:
-        try:
-            os.close(S.lock('shard%d_%d.lock' % (j, n)))
-            idle.append(j)
-        except Locked:
-            busy.append(j)
-    return busy, idle
+    left = sorted({j % n for j, poly, q0, q1 in schedule(prm)
+                   if j % n != k and S.pieces(poly, q0, q1, done)[1] is not None})
+    busy = [j for j in left if shard_busy(S, j, n)]
+    return busy, [j for j in left if j not in busy]
+
+
+# Continues the groups given once its stdin closes, so a siever paused by a parent that was killed runs again and
+# sees its parent gone.
+GUARD = ('import os, signal, sys\nsys.stdin.buffer.read()\nfor g in sys.argv[1:]:\n'
+         '    try:\n        os.killpg(int(g), signal.SIGCONT)\n    except OSError:\n        pass\n')
+
+
+def pause(procs):
+    """SIGSTOP the siever groups of procs; return the guard process that continues them if this process dies, or None.
+
+    On Linux PR_SET_PDEATHSIG kills a stopped siever with its parent. Elsewhere its watch is a thread of the stopped
+    process, so a guard in a group of its own holds the read end of a pipe only this process writes.
+    """
+    guard = None
+    if procs and not sys.platform.startswith('linux'):
+        with contextlib.suppress(OSError):
+            guard = runtime.start([sys.executable, '-I', '-S', '-c', GUARD] + [str(p.pid) for p in procs],
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for p in procs:
+        runtime.signal_group(p, signal.SIGSTOP)
+    return guard
+
+
+def resume(procs, guard):
+    """SIGCONT the siever groups of procs paused by pause(), and end its guard."""
+    for p in procs:
+        runtime.signal_group(p, signal.SIGCONT)
+    if guard is not None:
+        guard.stdin.close()
+        guard.wait()
+        runtime.reap(guard)
 
 
 def run_check(S, V, running, dry=False):
@@ -1699,8 +1866,7 @@ def run_check(S, V, running, dry=False):
 
     checking.json stays if the check is late, killed or stopped, so the next run redoes it on the same relations.
     """
-    for p in running:
-        signal_group(p, signal.SIGSTOP)
+    guard = pause(running)
     V.pids = [p.pid for p in running]
     try:
         fd = S.lock('run.lock')
@@ -1724,8 +1890,7 @@ def run_check(S, V, running, dry=False):
             os.close(fd)
     finally:
         V.pids = ()
-        for p in running:
-            signal_group(p, signal.SIGCONT)
+        resume(running, guard)
     return oc
 
 
@@ -1752,7 +1917,7 @@ def solve_given(state, budget=None, threads=1, window=None):
             if window is not None and (r.late > window or V.had is not None and V.had >= FRESH * window):
                 need = r.late if r.late > window else None
                 S.write_stop('too_long', need_s=round(need or 0), window=window, threads=threads)
-                raise runtime.final_stop(state, 'too_long', too_long_text(need, window, threads))
+                raise Stopped(state, outcome='too_long', reason=too_long_text(need, window, threads))
             say('late')
             raise Stopped(state)
         if r.bound is None and not r.too_dense:     # no bound with memory to spare: too few relations
@@ -1779,9 +1944,3 @@ def write_given_params(state):
     prm = given_params(fld.load(state), top)
     S.save_params(prm)
     return prm
-
-
-# ---------- the job
-
-FINAL = ('too_long', 'budget')      # final stops, which certify only a solve they already have
-

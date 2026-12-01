@@ -136,6 +136,8 @@ def kronecker(a, n):
 
 def val(x, p):
     """Return v_p(x) for a nonzero int or Fraction."""
+    if not x or p < 2:
+        raise ValueError('v_%d(%s)' % (p, x))
     if isinstance(x, Fraction):
         return val(x.numerator, p) - val(x.denominator, p)
     v = 0
@@ -146,6 +148,8 @@ def val(x, p):
 
 def iroot(n, k):
     """Return the integer k-th root of n >= 0 if exact, else None (Newton from above, never below the root)."""
+    if n < 0:
+        raise ValueError('iroot of %d < 0' % n)
     if n < 2 or k == 1:
         return n
     if k == 2:
@@ -170,9 +174,11 @@ def sqrt_mod(a, p):
     q, s = p - 1, 0
     while not q & 1:
         q >>= 1; s += 1
-    z = 2
+    z, top = 2, 2 * p.bit_length() ** 2         # Bach: under GRH a prime has a non-residue below 2 log^2 p
     while pow(z, (p - 1) // 2, p) != p - 1:
         z += 1
+        if z > top:
+            raise ValueError('no non-residue: %d is not prime' % p)
     m, c, t, r = s, pow(z, q, p), pow(a, q, p), pow(a, (q + 1) // 2, p)
     while t != 1:
         i, t2 = 0, t
@@ -353,6 +359,8 @@ def factor(n, lim=None, extra=(), seconds=None):
     factor(n, lim): only primes below lim or in extra, then the cofactor."""
     n = abs(n)
     out = {}
+    if any(p < 2 for p in extra):
+        raise ValueError('factor: an extra prime is below 2')
     for p in sorted(set(extra)):
         while n % p == 0:
             out[p] = out.get(p, 0) + 1; n //= p
@@ -380,24 +388,6 @@ def factor(n, lim=None, extra=(), seconds=None):
                 raise ValueError('cannot factor %d' % m)
             todo += [g, m // g]
     return sorted(out.items())
-
-
-def insert(basis, v):
-    """Add the F_2 vector v to the echelon basis if independent; return whether it was."""
-    for w in basis:
-        v = min(v, v ^ w)
-    if v:
-        basis.append(v)
-        basis.sort(reverse=True)
-    return bool(v)
-
-
-def rank2(rows):
-    """Return the F_2 rank of rows (lists of bits)."""
-    basis = []
-    for r in rows:
-        insert(basis, sum(b << i for i, b in enumerate(r)))
-    return len(basis)
 
 
 def prime_divisors(n):
@@ -572,18 +562,10 @@ def convergents(x, B):
 
 def bestappr(x, B):
     """Return the last convergent of the real x with denominator <= B, as PARI's bestappr."""
-    x = Fraction(x)
-    p0, q0, p1, q1 = 0, 1, 1, 0
-    y = x
-    while True:
-        a = math.floor(y)
-        p2, q2 = a * p1 + p0, a * q1 + q0
-        if q2 > B:
-            return Fraction(p1, q1)
-        p0, q0, p1, q1 = p1, q1, p2, q2
-        if y == a:
-            return Fraction(p1, q1)
-        y = 1 / (y - a)
+    c = None
+    for c in convergents(x, B):
+        pass
+    return c
 
 
 # ---------- LLL
@@ -594,10 +576,7 @@ def lll_gram(G, delta=Fraction(99, 100), eta=Fraction(1, 2)):
     if all(type(x) is int for r in G for x in r):
         B = G
     else:
-        den = 1
-        for r in G:
-            for x in r:
-                den = den * Fraction(x).denominator // math.gcd(den, Fraction(x).denominator)
+        den = math.lcm(*(Fraction(x).denominator for r in G for x in r))
         B = [[int(Fraction(x) * den) for x in r] for r in G]
     H = [[int(i == j) for j in range(n)] for i in range(n)]       # H[i]: vector i on the old basis
     lam = [[0] * n for _ in range(n)]
@@ -786,9 +765,7 @@ def solve3(M, v):
     R = []
     for r, b in zip(M, v):
         r = [Fraction(c) for c in r] + [Fraction(b)]
-        L = 1
-        for c in r:
-            L = L * c.denominator // math.gcd(L, c.denominator)
+        L = math.lcm(*(c.denominator for c in r))
         R.append([c.numerator * (L // c.denominator) for c in r])
     d = det3([r[:3] for r in R])
     if d:
@@ -941,15 +918,31 @@ def kern(G, p):
         raise Composite(p, math.gcd(e.args[0], p))
 
 
+def _chain_factor(n):
+    """Return a proper factor of the composite n > 1 from the Fermat and Miller-Rabin chains, else _rho's, or None."""
+    if n % 2 == 0:
+        return 2
+    d, s = n - 1, 0
+    while not d & 1:
+        d >>= 1; s += 1
+    for z in SMALL[:20]:
+        x = pow(z, d, n)
+        for _ in range(s + 1):              # x = z^(d 2^i): a proper gcd with x -+ 1 splits n
+            for g in (math.gcd(x - 1, n), math.gcd(x + 1, n)):
+                if 1 < g < n:
+                    return g
+            x = x * x % n
+    return _rho(n)
+
+
 def sqrtm(x, p):
     x %= p
     if p == 2 or x == 0:
         return x
+    if not is_prime(p):
+        raise Composite(p, _chain_factor(p) or p)
     if pow(x, (p - 1) // 2, p) != 1:
-        if is_prime(p):
-            return None
-        g = math.gcd(pow(x, (p - 1) // 2, p) - 1, p)
-        raise Composite(p, g if 1 < g < p else _rho(p) or p)
+        return None
     r = sqrt_mod(x, p)
     if r * r % p != x:
         raise Composite(p, math.gcd(r * r - x, p))
@@ -958,15 +951,11 @@ def sqrtm(x, p):
 
 def solve(G, P0=(), cof=()):
     """Return a nonzero integer zero of G, or None; outside P0, the primes of det G divide cof."""
-    den = 1
-    for r in G:
-        for x in r:
-            den = den * Fraction(x).denominator // math.gcd(den, Fraction(x).denominator)
+    den = math.lcm(*(Fraction(x).denominator for r in G for x in r))
     G = [[int(Fraction(x) * den) for x in r] for r in G]
-    c = 0
-    for r in G:
-        for x in r:
-            c = math.gcd(c, x)
+    if det3(G) == 0:
+        return None
+    c = math.gcd(*(x for r in G for x in r))
     G = [[x // c for x in r] for r in G]
     d = abs(det3(G))
     P0 = sorted(set(P0) | {p for p, _ in factor(den)} | {p for p, _ in factor(c)} | {2, 3})
@@ -978,7 +967,10 @@ def solve(G, P0=(), cof=()):
         try:
             return _solve(G, P0 + base)
         except Composite as e:
-            base = coprime(base + [e.g, e.n // e.g])
+            new = coprime(base + [e.g, e.n // e.g])
+            if new == base:                 # no factor found: factor the base below
+                break
+            base = new
     return _solve(G, P0 + sorted({p for b in base for p, _ in factor(b)}))
 
 
@@ -1130,13 +1122,9 @@ def _inverse(T):
 
 def primitive(v):
     v = [Fraction(x) for x in v]
-    d = 1
-    for x in v:
-        d = d * x.denominator // math.gcd(d, x.denominator)
+    d = math.lcm(*(x.denominator for x in v))
     v = [int(x * d) for x in v]
-    g = 0
-    for x in v:
-        g = math.gcd(g, x)
+    g = math.gcd(*v)
     return [x // g for x in v]
 
 
@@ -1218,7 +1206,7 @@ def content_val(H, p):
 
 def shift(H, r, q):
     """Return H(r + q x)."""
-    return ptrim(_shift(list(H), r, 1) if q == 1 else [c * q ** i for i, c in enumerate(_shift(list(H), r, 1))])
+    return ptrim(_shift(list(H), r, q))
 
 
 def square_mod(H, p):
@@ -1254,34 +1242,43 @@ def _drive(H, p, frames):
     return None
 
 
-def _zp_frames(H, p):
+def _frames(H, p, witness):
+    """Yield _drive's frames: for wit (witness) H(s) a nonzero square in Q_p, for zp H(s) a square (0 too)."""
     c = content_val(H, p)
+    q = p
     if c >= 2:
         H = [x // p ** (2 * (c // 2)) for x in H]
         c = c % 2
     if c == 1:
         R = roots_mod([x // p for x in H], p)
+    elif p == 2 and witness:
+        for s in range(8):
+            if peval(H, s) % 8 == 1:
+                yield (s,)
+                return
+        R, q = [s for s in range(8) if peval(H, s) % 2 == 0], 8
+    elif p == 2:                                # each s0's subtree before the next s0
+        for s0 in range(8):
+            h = peval(H, s0)
+            if h == 0 or h % 8 == 1:
+                yield (s0,)
+                return
+            if h % 2 == 0:
+                yield s0, 8, shift(H, s0, 8)
+        return
     else:
-        if p == 2:
-            for s0 in range(8):
-                h = peval(H, s0)
-                if h == 0 or h % 8 == 1:
-                    yield (0,)
-                    return
-                if h % 2 == 0:
-                    yield 0, 1, shift(H, s0, 8)
-            return
-        if square_mod(H, p):
-            yield (0,)
+        w = sqwit(H, p) if witness else 0 if square_mod(H, p) else None
+        if w is not None:
+            yield (w,)
             return
         R = roots_mod(H, p)
     for r in R:
-        yield 0, 1, shift(H, r, p)
+        yield r, q, shift(H, r, q)
 
 
 def zp(H, p):
     """Return whether H(s) is a square in Q_p for some s in Z_p (tdzp)."""
-    return _drive(H, p, _zp_frames) is not None
+    return _drive(H, p, lambda H, p: _frames(H, p, False)) is not None
 
 
 def soluble(g, p):
@@ -1305,36 +1302,34 @@ def sqwit(H, p):
     raise RuntimeError('tdsqwit: no residue found mod %d' % p)
 
 
-def _wit_frames(H, p):
-    c = content_val(H, p)
-    q = p
-    if c >= 2:
-        H = [x // p ** (2 * (c // 2)) for x in H]
-        c = c % 2
-    if c == 1:
-        R = roots_mod([x // p for x in H], p)
-    elif p == 2:
-        for s in range(8):
-            if peval(H, s) % 8 == 1:
-                yield (s,)
-                return
-        R, q = [s for s in range(8) if peval(H, s) % 2 == 0], 8
-    else:
-        w = sqwit(H, p)
-        if w is not None:
-            yield (w,)
-            return
-        R = roots_mod(H, p)
-    for r in R:
-        yield r, q, shift(H, r, q)
-
-
 def wit(H, p):
     """Return an integer s with H(s) a nonzero square in Q_p, or None (tdwit)."""
-    return _drive(H, p, _wit_frames)
+    return _drive(H, p, lambda H, p: _frames(H, p, True))
 
 
-# ---------- F_2: set bits, kernels and solutions
+def local_point(g, p, ok, insoluble, rejected):
+    """Return [s, t] with ok(s, t) near wit's point of y^2 = g(s, t) over Q_p, g a binary quartic (high first).
+
+    Shifts by p^K, K beyond the valuation of g there, keep g(s, t) in its square class; raise RuntimeError(insoluble)
+    without a point, RuntimeError(rejected) if no shift is ok."""
+    w = wit(g[::-1], p)
+    if w is not None:
+        s, t = w, 1
+    else:
+        w = wit([c * p ** i for i, c in enumerate(g)], p)
+        if w is None:
+            raise RuntimeError(insoluble)
+        s, t = 1, p * w
+    K = val(sum(c * s ** (4 - i) * t ** i for i, c in enumerate(g)), p) + 4
+    for j in range(201):
+        tick()
+        s1, t1 = (s + j * p ** K, t) if t == 1 else (s, t + j * p ** K)
+        if ok(s1, t1):
+            return [s1, t1]
+    raise RuntimeError(rejected)
+
+
+# ---------- F_2 on Python ints (bit i: coordinate i); an echelon basis is a dict {leading bit: vector}
 
 def bits(x):
     """Return the indices of the set bits of x."""
@@ -1346,25 +1341,89 @@ def bits(x):
     return out
 
 
-def kernel2(rows, n):
-    """Return a basis of the F_2 kernel of rows."""
-    M = []
-    for r in rows:
-        v = sum(b << i for i, b in enumerate(r))
-        for pc, w in M:
-            if v >> pc & 1:
+def pack(v):
+    """Return the bit list v as an int, v[0] its bit 0."""
+    return sum(b << i for i, b in enumerate(v))
+
+
+def reduce_mod(x, basis):
+    """Return x reduced modulo the echelon basis, zero exactly on the span."""
+    for h in sorted(basis, reverse=True):
+        if (x >> h) & 1:
+            x ^= basis[h]
+    return x
+
+
+def insert(basis, v):
+    """Add v to the echelon basis if independent; return whether it was."""
+    x = reduce_mod(v, basis)
+    if x:
+        basis[x.bit_length() - 1] = x
+    return bool(x)
+
+
+def echelon(vecs):
+    piv = {}
+    for v in vecs:
+        insert(piv, v)
+    return piv
+
+
+def rank(rows):
+    return len(echelon(rows))
+
+
+def rank2(rows):
+    """Return the F_2 rank of rows (lists of bits)."""
+    return rank(map(pack, rows))
+
+
+def independent(vecs, limit=None):
+    """Return the indices of the vectors that raise the rank of those before them, the first limit of them."""
+    piv, out = {}, []
+    for i, v in enumerate(vecs):
+        if insert(piv, v):
+            out.append(i)
+            if len(out) == limit:
+                break
+    return out
+
+
+def left_kernel(vecs):
+    """Return a basis of the combinations (bit i for vecs[i]) whose XOR of vecs is 0."""
+    piv, out = {}, []
+    for i, v in enumerate(vecs):
+        x, c = v, 1 << i
+        for h in sorted(piv, reverse=True):
+            if (x >> h) & 1:
+                x ^= piv[h][0]
+                c ^= piv[h][1]
+        if x:
+            piv[x.bit_length() - 1] = (x, c)
+        else:
+            out.append(c)
+    return out
+
+
+def right_kernel(rows, n):
+    """Return a basis of the c in F_2^n with <c, v> = 0 for every row v."""
+    piv = {}                                    # reduced echelon form: pivot bit -> row
+    for v in rows:
+        for b, w in piv.items():
+            if v >> b & 1:
                 v ^= w
         if v:
-            pc = v.bit_length() - 1
-            M = [(q, w ^ v if w >> pc & 1 else w) for q, w in M] + [(pc, v)]
-    out = []
-    for f in [c for c in range(n) if c not in {q for q, _ in M}]:
-        x = 1 << f
-        for q, w in M:
-            if w >> f & 1:
-                x |= 1 << q
-        out.append([x >> i & 1 for i in range(n)])
-    return out
+            b = v.bit_length() - 1
+            for k in piv:
+                if piv[k] >> b & 1:
+                    piv[k] ^= v
+            piv[b] = v
+    return [(1 << f) | sum(1 << b for b, w in piv.items() if w >> f & 1) for f in range(n) if f not in piv]
+
+
+def kernel2(rows, n):
+    """Return a basis of the F_2 kernel of rows (lists of bits), as lists of n bits."""
+    return [[x >> i & 1 for i in range(n)] for x in right_kernel(map(pack, rows), n)]
 
 
 def solve2(rows, v):

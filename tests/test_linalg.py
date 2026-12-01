@@ -60,7 +60,7 @@ class TestF2(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp(prefix='f2la')
         cls.small = os.path.join(cls.tmp, 'f2rank_small')      # every clearing on threads
-        subprocess.run(['cc', '-O1', '-Wall', '-Werror', '-pthread', '-DPAR_MIN=0', '-o', cls.small,
+        subprocess.run(['cc', '-O1', '-Wall', '-Werror', '-pthread', '-DPAR_WORK=0', '-o', cls.small,
                         vsel.CHECK + '.c'], check=True)
 
     @classmethod

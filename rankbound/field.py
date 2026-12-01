@@ -1,5 +1,5 @@
 """The cubic field K of a curve with E(Q)[2] = 0, without PARI: its data and its arithmetic."""
-import copy, functools, gzip, json, math, os
+import copy, functools, gzip, io, json, math, os
 from types import SimpleNamespace
 from fractions import Fraction
 from decimal import Decimal, localcontext
@@ -9,7 +9,6 @@ from .runtime import read_json
 from . import arith as A, curve as cv
 from .curve import NOT_APPLICABLE, _ainvs5, canon, check_name
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 FORMAT = 'rankbound-selmer-field-1'
 
 
@@ -99,14 +98,15 @@ def bdf(f, dK, r1, Tmax, types=None):
             hi = t
         else:
             lo = t
+    if hi > Tmax:
+        raise RuntimeError('BDF bound > Tmax')
     return hi
 
 
 def field_data(P, a):
     """Return (the field.json record, the small labels) of the curve a with bad primes P."""
     mm, _ = check_bad_primes(a, P)
-    b2, b4, b6, _ = cv.binv(mm)
-    if cv.int_roots([16 * b6, 8 * b4, b2, 1]):
+    if cv.int_roots(cv.division_cubic(mm)):
         raise NotApplicable(NOT_APPLICABLE)
     f, _ = field_of(mm, [2, 3] + P)
     dK = disc((f[3], f[2], f[1], f[0]))
@@ -187,13 +187,19 @@ def fingerprint(ainvs, bad_primes, r, name):
                                r=r, name=name)
 
 
+def fingerprints(ainvs, bad_primes, r, name):
+    """Return the fingerprint of the artifact 'field', with that of the short form [a4, a6] if there is one."""
+    fp, s = fingerprint(ainvs, bad_primes, r, name), cv.short_form(ainvs)
+    return fp if s is None else (fp, fingerprint(s, bad_primes, r, name))
+
+
 def prepare(state, ainvs, bad_primes, r=None, name=None, minimal_model=None):
     """Commit the artifact 'field' unless it is already valid; return the field data.
 
     Raise ValueError if minimal_model is wrong or r exceeds ns + u + n."""
     name = check_name(name or os.path.basename(os.path.abspath(state)))
     fp = fingerprint(ainvs, bad_primes, r, name)
-    if runtime.load(state, 'field', FORMAT, fp) is not None:
+    if runtime.load(state, 'field', FORMAT, fingerprints(ainvs, bad_primes, r, name)) is not None:
         return load(state)
     F, small = compute(ainvs, bad_primes)
     if minimal_model is not None and [str(x) for x in minimal_model] != F['minimal_model']:
@@ -220,8 +226,8 @@ def write_split(poly, pmax, out, extra=()):
     """Write to out, in makefb's format, the primes below pmax or in extra where F splits completely."""
     extra = sorted({int(p) for p in extra if int(p) >= pmax})
     f = [int(c) for c in poly]
-    tmp = '%s.tmp%d.gz' % (out, os.getpid())
-    with gzip.open(tmp, 'wt') as fo:
+    with runtime.atomic_file(out) as o, gzip.GzipFile(filename='', mode='wb', fileobj=o, mtime=0) as g, \
+            io.TextIOWrapper(g) as fo:
         fo.write('# primes below %d (and %d larger ones) where F splits completely (rankbound, field.write_split)\n' % (
             pmax, len(extra)))
         for p in A.primes(2, pmax) + extra:
@@ -229,7 +235,6 @@ def write_split(poly, pmax, out, extra=()):
                 rs = roots_p1(f, p)
                 if len(rs) == 3:
                     fo.write('%d: %s\n' % (p, ','.join(str(r) for r, _ in rs)))
-    os.replace(tmp, out)
     return out
 
 
@@ -510,16 +515,12 @@ class Field:
 
     def norm(self, x):
         """Return N(x) = det omat(x) for x in O coordinates."""
-        (a, b, c), (d, e, f), (g, h, i) = self.omat(x)
-        return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+        return A.det3(self.omat(x))
 
     def integral(self, x):
         """Return (y, d), y in O_K and d > 0 least with x = y / d."""
         n = self.ocoords(x)
-        d = 1
-        for v in n:
-            if isinstance(v, Fraction):
-                d = d * v.denominator // math.gcd(d, v.denominator)
+        d = math.lcm(*(v.denominator for v in n))
         return tuple(int(v * d) for v in n), d
 
     def dec(self, p):
@@ -557,6 +558,8 @@ class Field:
 
     def val_int(self, x, P):
         """Return (v_P(x), x tau^v / p^v) for x != 0 in O_K."""
+        if not any(x):
+            raise ValueError('v_P(0)')
         v, p = 0, P.p
         while True:
             y = self.omul(x, P.tau)
@@ -575,17 +578,16 @@ _FIELDS = {}
 
 def field_of(ainvs, primes):
     """Return (the reduced index form of the field of W, a root of W), W the 2-division cubic; as maximal_form."""
-    key = tuple(ainvs)
+    key = tuple(ainvs), tuple(primes)
     if key not in _FIELDS:
         _FIELDS.clear()
         _FIELDS[key] = _field_of(ainvs, primes)
-    return _FIELDS[key]
+    f, theta = _FIELDS[key]
+    return list(f), theta
 
 
 def _field_of(ainvs, primes):
-    from .curve import binv
-    b2, b4, b6, _ = binv(ainvs)
-    T = [16 * b6, 8 * b4, b2, 1]
+    T = cv.division_cubic(ainvs)
     F, rho = maximal_form(T, primes)
     G, M = reduce_form(F)
     (m11, m12), (m21, m22) = M

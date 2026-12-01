@@ -206,7 +206,7 @@ class TestIndex(unittest.TestCase):
         p = os.path.join(d, 'idx.tsv')
         with open(cv.WITNESSES) as f:
             head = f.readline()
-        line = lambda ub: '\t'.join(['x', '0', 'x.json', '0', ub, 'no', '', '', '[]', 'yes', '0,-1,1,0,0']) + '\n'
+        line = lambda ub: '\t'.join(['x', '0', 'x.json', '0', ub, 'no', '', '', '', '[]', 'yes', '0,-1,1,0,0']) + '\n'
         with open(p, 'w') as f:
             f.write(head + line('5'))
         self.assertEqual(cv.table_row([0, -1, 1, 0, 0], p)['rank upper bound'], '5')

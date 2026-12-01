@@ -157,6 +157,44 @@ class TestHNF(unittest.TestCase):
             self.assertGreater(n, 20)
 
 
+class TestF2(unittest.TestCase):
+    def test_small(self):
+        """The F_2 helpers on random matrices against brute force: rank, both kernels, independent rows, solve2."""
+        rnd = random.Random(3)
+        for _ in range(2000):
+            m, n = rnd.randrange(7), rnd.randrange(1, 7)
+            rows = [rnd.randrange(1 << n) for _ in range(m)]
+            span = {0}
+            for v in rows:
+                span |= {s ^ v for s in span}
+            r = len(span).bit_length() - 1
+            self.assertEqual(arith.rank(rows), r)
+            self.assertEqual(arith.rank2([[v >> i & 1 for i in range(n)] for v in rows]), r)
+            self.assertTrue(all(arith.reduce_mod(s, arith.echelon(rows)) == 0 for s in span))
+            dot = lambda c, v: bin(c & v).count('1') & 1
+            K = arith.right_kernel(rows, n)
+            self.assertEqual(len(K), n - r)
+            self.assertEqual(arith.rank(K), n - r)
+            self.assertTrue(all(not dot(c, v) for c in K for v in rows))
+            L = arith.left_kernel(rows)
+            self.assertEqual((len(L), arith.rank(L)), (m - r, m - r))
+            for c in L:
+                x = 0
+                for i in arith.bits(c):
+                    x ^= rows[i]
+                self.assertEqual(x, 0)
+            J = arith.independent(rows)
+            self.assertEqual((len(J), arith.rank([rows[i] for i in J])), (r, r))
+            t = rnd.randrange(1 << n)
+            sol = arith.solve2([[v >> i & 1 for i in range(n)] for v in rows], [t >> i & 1 for i in range(n)])
+            self.assertEqual(sol is not None, t in span)
+            if sol is not None:
+                x = 0
+                for i, b in enumerate(sol):
+                    x ^= rows[i] * b
+                self.assertEqual(x, t)
+
+
 def _T(mm):
     b2, b4, b6, _ = ec.binv(mm)
     return [16 * b6, 8 * b4, b2, 1]

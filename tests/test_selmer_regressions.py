@@ -225,10 +225,10 @@ class TestSelmerSearch(unittest.TestCase):
 
 
 class TestCodec(Tmp):
-    """A format-4 witness read and written is format 5, labelled so; a second elimination format 5 cannot
-    write is written in format 4, with its meaning."""
+    """A format-4 witness read and written stays format 4 (only format 6 is packed); a format-6 witness whose second
+    elimination is on a superset of pivots is packed."""
 
-    def test_legacy(self):
+    def test_unpacked(self):
         src = os.path.join(DATA, '37a1.witness.json')
         self.assertEqual(check.check(src)['verdict'], 'accepted')
         c = witness.read(src)
@@ -236,7 +236,7 @@ class TestCodec(Tmp):
         p, v = self.checked(c)
         self.assertEqual((v['verdict'], v['rank_upper_bound']), ('accepted', 1))
         with gzip.open(p, 'rt') as f:
-            self.assertEqual(json.load(f)['format'], 'rankbound-selmer-witness-5')
+            self.assertEqual(json.load(f)['format'], 'rankbound-selmer-witness-4')
         self.assertEqual(witness.read(p)['pivots_s'] and sorted(witness.read(p)['pivots_s']), sorted(c['pivots_s']))
 
     def weaker(self):
@@ -262,7 +262,7 @@ class TestCodec(Tmp):
             json.dump(c, f)
         v0 = check.check(p0)
         self.assertEqual(v0['verdict'], 'accepted', v0['reason'])
-        self.assertIsNotNone(witness.packable(c))
+        self.assertIn('pivots_s', witness.packable(dict(c, format=witness.SELMER_NORM_KERNEL)))
         with self.assertRaises(witness.Unpackable):
             witness.encode(c)
         p, v = self.checked(witness.read(p0))
@@ -271,13 +271,13 @@ class TestCodec(Tmp):
             self.assertEqual(json.load(f)['format'], 'rankbound-selmer-witness-4')
 
     def test_superset_packs(self):
-        """A superset second selection with its own ops_s packs in format 5 and is accepted (571a1)."""
-        c = witness.read(os.path.join(DATA, '571a1.witness.json'))
+        """A superset second selection packs in format 6 and is accepted (571a1)."""
+        c = witness.read(os.path.join(DATA, '571a1_w6.witness.json'))
         self.assertIsNone(witness.packable(c))
         p, v = self.checked(c)
         self.assertEqual((v['verdict'], v['rank_upper_bound']), ('accepted', 0))
         with gzip.open(p, 'rt') as f:
-            self.assertEqual(json.load(f)['format'], 'rankbound-selmer-witness-5')
+            self.assertEqual(json.load(f)['format'], 'rankbound-selmer-witness-6')
 
 
 class TestChecker(Tmp):

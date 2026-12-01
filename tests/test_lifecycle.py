@@ -54,14 +54,9 @@ class TestBudget(unittest.TestCase):
         self.assertIs(runtime.current(), runtime.UNLIMITED)
         runtime.check()                             # no limit leaks out of the scope
 
-    def test_limit_and_wall(self):
+    def test_wall(self):
         b = runtime.Budget(seconds=100)
-        self.assertEqual(b.limit(10), 10)
-        self.assertLessEqual(b.limit(1000), 100)
         self.assertAlmostEqual(b.wall(), time.time() + 100, delta=1)
-        self.assertEqual(runtime.Budget().limit(7), 7)
-        with self.assertRaises(TimeLimit):
-            runtime.Budget(seconds=0).limit(5)
 
     def test_stopped(self):
         self.assertTrue(runtime.stopped(runtime.Budget.for_run(seconds=0).child(seconds=100)))

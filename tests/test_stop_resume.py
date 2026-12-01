@@ -1,7 +1,7 @@
 """Stopping and resuming a request: the request budget in CPU time, stops by signals, the slices in progress at a
 stop, sievers that die with their parent, a work folder's relations shared by requests that differ only in r, a
 shard's end, and the count a pending check names."""
-import io, json, os, shutil, signal, subprocess, sys, tempfile, time, unittest
+import io, json, os, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from contextlib import redirect_stdout
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -53,8 +53,10 @@ class TestBudgetCPU(unittest.TestCase):
         time.sleep(0.3)
         self.assertLess(m.core_hours() * 3600, 0.1)                 # idle: before, 0.3 s x the cores
         p = runtime.start([sys.executable, '-c', BUSY % 1.0])
-        time.sleep(0.8)
-        live = m.core_hours() * 3600
+        live, t0 = 0.0, time.monotonic()
+        while live <= 0.3 and p.poll() is None and time.monotonic() - t0 < 5:   # under load the child runs later
+            time.sleep(0.1)
+            live = m.core_hours() * 3600
         p.wait()
         runtime.reap(p)
         m.close()
@@ -204,6 +206,84 @@ class TestSlicesKept(FakeRun, unittest.TestCase):
             self.assertEqual(jobs.sieve_run(self.d, jobs=2, budget=runtime.Budget(seconds=0.3))[0], None)
         self.assertEqual(len(State(self.d).finished()), 2)
 
+    def started(self):
+        """Record the slices the stand-in siever starts, as (poly, q0, q1); a Slice knows its q0."""
+        real, seen = jobs.siever, []
+        self.Slice = real(PRM).start_slice(None, None, None, None, None).__class__
+
+        def siever(prm):
+            sv = real(prm)
+            start = sv.start_slice
+            def start_slice(state, p, poly, q0, q1):
+                seen.append((poly, q0, q1))
+                h = start(state, p, poly, q0, q1)
+                h.q0 = q0
+                return h
+            sv.start_slice = start_slice
+            return sv
+        jobs.siever = siever
+        return seen
+
+    def resume(self, shard=(0, 1)):
+        """Let slices end by themselves and run to the schedule's end."""
+        self.delay = 0.0
+        self.Slice.end = lambda h, q1: q1
+        with self.assertLogs('rankbound', 'INFO'):
+            jobs.sieve_run(self.d, jobs=2, shard=shard, budget=runtime.Budget(seconds=60))
+
+    def test_rest_sieved(self):
+        """A slice stopped at e < q1 covers [q0, e); a later run sieves [e, q1) under the name of e, once, and loads it
+        right after [q0, e).  Before, [e, q1) was never sieved: the schedule asked only whether [q0, q1)'s name was
+        committed."""
+        seen = self.started()
+        with self.assertLogs('rankbound', 'INFO'):
+            jobs.sieve_run(self.d, jobs=2, budget=runtime.Budget(seconds=0.3))
+        S, sched = State(self.d), list(jobs.schedule(PRM))
+        stopped = [(p, q0, q1) for _, p, q0, q1 in sched[:2]]
+        self.assertEqual(seen, stopped)
+        self.assertEqual([S.pieces(*x) for x in stopped], [([jobs.slice_name(p, q0)], q1 - 1) for p, q0, q1 in stopped])
+        del seen[:]
+        self.resume()
+        rests = [(p, q1 - 1, q1) for p, q0, q1 in stopped]
+        self.assertEqual(seen[:2], rests)
+        self.assertEqual(sorted(seen), sorted(rests + [(p, q0, q1) for _, p, q0, q1 in sched[2:]]))    # each once
+        for _, p, q0, q1 in sched:
+            self.assertIsNone(S.pieces(p, q0, q1)[1])
+        names = list(jobs.load_order(S, PRM))
+        self.assertEqual(sorted(names), S.finished())
+        self.assertEqual(names[:4], [jobs.slice_name(p, q) for p, q0, q1 in stopped for q in (q0, q1 - 1)])
+        self.assertEqual((len(names), S.slice_stats()[1]), (len(sched) + 2, (len(sched) + 2) * R))
+
+    def test_stop_at_first(self):
+        """A slice stopped before it covered its first special-q whole is not committed, so [q0, q1) is sieved again
+        whole; before, it was committed as [q0, q0) and its range lost."""
+        seen = self.started()
+        self.Slice.end = lambda h, q1: h.q0
+        with self.assertLogs('rankbound', 'INFO'):
+            jobs.sieve_run(self.d, jobs=2, budget=runtime.Budget(seconds=0.3))
+        self.assertEqual(State(self.d).finished(), [])
+        del seen[:]
+        self.resume()
+        self.assertEqual(sorted(seen), sorted((p, q0, q1) for _, p, q0, q1 in jobs.schedule(PRM)))
+
+    def test_rest_by_its_shard(self):
+        """The rest of a stopped slice is its schedule entry's, so only the shard of that entry sieves it: shard 2
+        leaves shard 1's rests, and reports shard 1 as having slices left."""
+        seen = self.started()
+        with self.assertLogs('rankbound', 'INFO'):
+            jobs.sieve_run(self.d, jobs=2, shard=(0, 2), budget=runtime.Budget(seconds=0.3))
+        sched = list(jobs.schedule(PRM))
+        mine = [(p, q0, q1) for j, p, q0, q1 in sched if j % 2 == 0]
+        self.assertEqual(seen, mine[:2])
+        del seen[:]
+        self.resume(shard=(1, 2))
+        self.assertEqual(sorted(seen), sorted((p, q0, q1) for j, p, q0, q1 in sched if j % 2))
+        self.assertEqual(jobs.others_left(State(self.d), PRM, 1, 2), ([], [0]))
+        del seen[:]
+        self.resume(shard=(0, 2))
+        self.assertEqual(sorted(seen), sorted([(p, q1 - 1, q1) for p, q0, q1 in mine[:2]] + mine[2:]))
+        self.assertEqual(jobs.others_left(State(self.d), PRM, 1, 2), ([], []))
+
 
 class TestSiever(unittest.TestCase):
     CMD = [jobs.BIN, 'sieve', '-poly', '-1,-1,0,1', '-lim', '65536', '-lpb', '20', '-mfb', '40', '-N', '16', '-server']
@@ -246,6 +326,41 @@ class TestSiever(unittest.TestCase):
         os.kill(p.pid, signal.SIGKILL)
         p.wait(10)
         self.assertTrue(gone(kid, 5))
+
+    def test_paused_dies_with_parent(self):
+        """A siever paused for a check (sieve.pause: SIGSTOP) dies with its parent, also when the parent is killed.
+        On macOS its watch is a thread of the stopped process, and before, it stayed stopped for good; the guard
+        continues it, and it sees its parent gone."""
+        d = tmpdir(self)
+        pidf = os.path.join(d, 'pid')
+        code = ('import os, subprocess, sys, time\nsys.path.insert(0, %r)\nfrom rankbound import sieve\n'
+                'p = sieve.spawn(%r, stdout=subprocess.PIPE, stdin=subprocess.PIPE)\ntime.sleep(0.3)\n'
+                'sieve.pause([p])\nopen(%r, "w").write(str(p.pid))\nos.replace(%r, %r)\ntime.sleep(60)\n'
+                % (SRC, self.CMD, pidf + '.tmp', pidf + '.tmp', pidf))
+        p = subprocess.Popen([sys.executable, '-c', code])
+        kid = int(wait_file(pidf, 30))
+        os.kill(p.pid, signal.SIGKILL)
+        p.wait(10)
+        self.assertTrue(gone(kid, 5))
+
+    def test_pause_resume(self):
+        """pause() stops a siever's group and resume() continues it and ends the guard (none on Linux)."""
+        p = jobs.spawn(self.CMD, stdout=subprocess.PIPE, stdin=subprocess.PIPE)
+        for f in (p.stdin, p.stdout, p.stderr):
+            self.addCleanup(f.close)
+        self.addCleanup(runtime.terminate, p)
+        g = jobs.pause([p])
+        self.assertEqual(g is None, sys.platform.startswith('linux'))
+        jobs.resume([p], g)
+        self.assertTrue(g is None or g.poll() is not None)
+        p.stdin.write(b'200000 200100\n')
+        p.stdin.flush()
+        got = []
+        t = threading.Thread(target=lambda: got.append(next(l for l in p.stdout if l.startswith(b'# done'))),
+                             daemon=True)
+        t.start()
+        t.join(30)                  # the slice is answered: the siever runs
+        self.assertEqual(got, [b'# done\n'])
 
 
 class TestRelationsShared(unittest.TestCase):

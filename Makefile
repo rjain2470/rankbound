@@ -9,9 +9,11 @@ TESTENV = PYTHONDONTWRITEBYTECODE=1 RANKBOUND_CORES=1
 TEST = $(TESTENV) $(PYTHON) -m unittest
 
 # the prover's F_2 elimination, its kernel vectors (f2kernel) and siever; the checker's program, check rel and check rank (independent of the prover)
+# each with the sha256 of its source, which check compares with check.c at run time (a stale binary is an error)
 build: $(PROGRAMS)
 $(PROGRAMS): %: %.c
-	$(CC) $(CFLAGS) $(WARN) $(WERROR) $(THREADS) -o $@ $< $(LIBS)
+	$(CC) $(CFLAGS) $(WARN) $(WERROR) $(THREADS) -DSOURCE_SHA256=\"$$($(PYTHON) -c "$(SHA)" $<)\" -o $@ $< $(LIBS)
+SHA = import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], 'rb').read()).hexdigest())
 
 # the same, rebuilt with warnings as errors (make test, CI); make build does not, as another compiler may warn
 build-strict:
@@ -30,7 +32,7 @@ test-fast: build
 # ones, ASAN_SKIP), then rebuilt as by make build.
 SAN = -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all
 SANENV = ASAN_OPTIONS=detect_leaks=0:exitcode=99 UBSAN_OPTIONS=print_stacktrace=1 PYTHONPATH=tests:.
-ASAN_SKIP = test_check_imports test_math_regressions test_math_speedups test_witness_stream test_check_form
+ASAN_SKIP = test_check_imports test_math_regressions test_math_speedups test_witness_stream test_check_form test_fetch
 ASAN_TESTS = $(filter-out $(ASAN_SKIP),$(basename $(notdir $(wildcard tests/test_*.py))))
 test-asan:
 	$(MAKE) -B build CFLAGS="$(SAN)"

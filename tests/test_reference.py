@@ -5,13 +5,12 @@ from unittest import mock
 from rankbound import check as vf
 from rankbound.check import selmer as vsel
 from rankbound import arith, curve as cv, field, linalg
-from rankbound import sieve
-from helpers import REFROWS, SRC
+from helpers import REFROWS, SRC, roots
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # a folder of the published witnesses, if there is one (RANKBOUND_WITNESSES; default witnesses/ in this checkout)
 WITS = os.environ.get('RANKBOUND_WITNESSES') or os.path.join(ROOT, 'witnesses')
-WIT728 = os.path.join(WITS, 'icarm728.cert.json')
+WIT728 = os.path.join(WITS, 'icarm728.cert.json')           # under an identifier the checker rejects
 WIT8 = WIT728.replace('icarm728', 'icarm8')       # not in git: the tests read REF
 # tests/data/reference.json: the curve and rank_lower_bound of ICARM #728 and #8, and 1,000 of #728's relations
 # (every len // 1000-th, free ones left out); test_fixture checks it against the witnesses
@@ -40,10 +39,10 @@ def field_of(ai):
 
 
 def write_roots(f, pmax, out):
-    """Write the roots of F mod p for p < pmax in makefb's format (by trial: sieve.roots), for the free relations."""
+    """Write the roots of F mod p for p < pmax in makefb's format (by trial: helpers.roots), for the free relations."""
     with gzip.open(out, 'wt') as fo:
         for p in (lambda n: arith.primes(2, n))(pmax):
-            rs = sieve.roots(f, p)
+            rs = roots(f, p)
             if rs:
                 fo.write('%d: %s\n' % (p, ','.join(map(str, rs))))
 
@@ -51,7 +50,7 @@ def write_roots(f, pmax, out):
 def line_relations(F, lpb, b1, A=2 ** 9):
     """Return the relations (a, b, H) with b in [1, b1), a in [-A, A) and F(a, b) 2^lpb-smooth: a line sieve by logs,
     then trial division (a reference, independent of lsieve)."""
-    f, fb = F['poly'], [(p, sieve.roots(F['poly'], p), math.log2(p)) for p in (lambda n: arith.primes(2, n))(2 ** lpb)]
+    f, fb = F['poly'], [(p, roots(F['poly'], p), math.log2(p)) for p in (lambda n: arith.primes(2, n))(2 ** lpb)]
     div, out = [p for p, rs, _ in fb if rs], []
     for b in range(1, b1):
         logs = [0.0] * (2 * A)
@@ -165,7 +164,8 @@ my(l2 = bdfat(1/3)); print("K ", vector(4, i, my(n = [2, 3, 10^9 + 7, 2^200 + 1]
     def test_fixture(self):
         """REF is what the witnesses of ICARM #728 and #8 give (where they are)."""
         for name, path in (('icarm728', WIT728), ('icarm8', WIT8)):
-            c = vf.load(path)
+            with open(path) as f:
+                c = json.load(f)
             want = {'name': c['name'], 'curve': c['curve'], 'rank_lower_bound': c['rank_lower_bound']}
             if name == 'icarm728':
                 rels = [l for l in c['relations'] if not l.startswith('f:')]
@@ -301,7 +301,7 @@ my(l2 = bdfat(1/3)); print("K ", vector(4, i, my(n = [2, 3, 10^9 + 7, 2^200 + 1]
 
     def test_split_primes(self):
         """The free relations of a run on given relations (field.write_split, PARI) are those of the roots by trial
-        (sieve.roots) on the fields of SMALL: below a bound, and at the extra primes given above it (the large primes of
+        (helpers.roots) on the fields of SMALL: below a bound, and at the extra primes given above it (the large primes of
         the relations)."""
         d = tempfile.mkdtemp()
         try:

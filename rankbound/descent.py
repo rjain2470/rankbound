@@ -2,13 +2,13 @@
 
 The second half of the file is the arithmetic, ported from the checker's GP functions (named td*).
 """
-import copy, dataclasses, datetime, itertools, math, time
+import copy, dataclasses, datetime, math, time
 from fractions import Fraction
 from decimal import Decimal, localcontext
-from .core import FORMAT2 as FORMAT, FactorisationNeeded, ProofData, RankboundError, Rejected, TimeLimit, parity_bound, parity_floor
+from .core import TWO_ISOGENY, ProofData, RankboundError, Rejected, TimeLimit, parity_bound, parity_floor
 from .witness import isogeny_statement as statement
 from . import arith as A, ctp, curve as cv, field
-from .arith import basis, isog_places, kernel2, loc, rank2, rep, soluble, solve2, wit
+from .arith import basis, isog_places, kernel2, loc, rank2, rep, soluble, solve2
 from . import runtime
 from .messages import text
 from .runtime import DETAIL, Folder, say, say_bound, say_curve, say_lower
@@ -16,7 +16,6 @@ from .runtime import DETAIL, Folder, say, say_bound, say_curve, say_lower
 
 LOG = DETAIL.info
 PRIME_SEARCH = 10 ** 5      # primes searched for the characters of the points
-METHOD = '2-isogeny descent'
 
 
 CT_MARGIN = 60          # seconds kept after the Cassels-Tate pairings for the points and the output
@@ -31,7 +30,7 @@ def descent(ainvs, bad_primes, proof=None, r=None, ctp_seconds=None, budget=None
     a = [cv.canon(x, 'a-invariant') for x in cv._ainvs5(ainvs)]
     P = [cv.canon(p, 'bad prime') for p in bad_primes]
     pts = (proof or {}).get('points') or []
-    if pts and r is not None and cv.r_value(r) != len(pts):     # never silently replace an explicit r
+    if proof is not None and r is not None and cv.r_value(r) != len(pts):     # never silently replace an explicit r
         raise RankboundError('r = %s but the proof has %d points.' % (r, len(pts)))
     src = cv._ainvs5(proof.get('ainvs') or ainvs) if pts else a
     # The loops poll a budget ending at the earlier of the two limits.
@@ -109,7 +108,7 @@ def witness(name, bad_primes, D, rl):
     if rl:
         c['rank_lower_bound'] = rl
     c.update(descent=D['isogenies'], cassels_tate=D['cassels_tate'], local={'w': D['w']}, claims={'B': D['B'], 'S': S},
-             created=datetime.date.today().isoformat(), format=FORMAT)
+             created=datetime.date.today().isoformat(), format=TWO_ISOGENY)
     return c
 
 
@@ -127,19 +126,13 @@ class Descent(Folder):
     def precheck(self, curve):
         """Refuse the curve before any work if r is not the number of points."""
         cv.checked(curve)
-        n = len((curve.proof or {}).get('points') or [])
-        if n and curve.r is not None and curve.r != n:
-            raise RankboundError('r = %d but the proof of %s has %d points.' % (curve.r, curve.name, n))
+        cv.check_r(curve)
 
     def prove(self, curve, req, resources, budget, **_):
         """Bound the rank and return the unchecked witness as ProofData; raise Stopped at the budget's end."""
         cores, ecm_hours = resources.cores, resources.ecm_hours
         budget.check()
-        if curve.composites:
-            if not ecm_hours:
-                raise FactorisationNeeded('The discriminant is not fully factored. Give its prime factors with '
-                                          '--bad-primes.', [{'n': c, 'digits': len(c)} for c in curve.composites])
-            curve = cv.factor_in(self.dir, curve, ecm_hours, cores, 1.0, budget)
+        curve = cv.factor_composites(self.dir, curve, ecm_hours, cores, budget)
         t = time.time()
         proof = dict(curve.proof, ainvs=curve.proof.get('ainvs') or curve.ainvs) if curve.proof else None
         self.note(stage='solving')
@@ -298,9 +291,14 @@ def ab(T, e):
     return V[2], V[1]
 
 
+def isog(a, b):
+    """Return (a', b') of the 2-isogenous curve y^2 = x(x^2 + a' x + b')."""
+    return -2 * a, a * a - 4 * b
+
+
 def isogeny(T, e, S):
     a, b = ab(T, e)
-    a2, b2 = -2 * a, a * a - 4 * b
+    a2, b2 = isog(a, b)
     W, W2 = images(a, b, S), images(a2, b2, S)
     s1, s2 = selmer(S, W), selmer(S, W2)
     return [e, a, b, s1, s2, len(s1), len(s2), len(s1) + len(s2) - 2, dual(W, W2),
@@ -412,100 +410,22 @@ def local_point(xi, Ac, B, L, p):
     """Return a local point of C_xi at p (0: R) with L != 0 (tdlocal)."""
     if p == 0:
         return real_point(xi, Ac, B, L)
-    g = [xi ** 3, 0, Ac * xi * xi, 0, B * xi]
-    w = wit(g[::-1], p)
-    if w is not None:
-        s, t = w, 1
-    else:
-        w = wit([c * p ** i for i, c in enumerate(g)], p)
-        if w is None:
-            raise RuntimeError('tdlocal: %d is not in the Selmer group at %d' % (xi, p))
-        s, t = 1, p * w
-    K = A.val(xi * xi * q4(xi, Ac, B, s, t), p) + 4
-    for j in range(201):
-        A.tick()
-        s1, t1 = (s + j * p ** K, t) if t == 1 else (s, t + j * p ** K)
-        if lclass(xi, Ac, B, L, s1, t1, p):
-            return [s1, t1]
-    raise RuntimeError('tdlocal: no point with L != 0 for %d at %d' % (xi, p))
+    return A.local_point([xi ** 3, 0, Ac * xi * xi, 0, B * xi], p, lambda s, t: lclass(xi, Ac, B, L, s, t, p),
+                         'tdlocal: %d is not in the Selmer group at %d' % (xi, p),
+                         'tdlocal: no point with L != 0 for %d at %d' % (xi, p))
+
+
+def conic_gram(xi, Ac, B):
+    """Return the Gram matrix of xi X^2 + A X Y + (B/xi) Y^2 - W^2."""
+    return [[xi, Fraction(Ac, 2), 0], [Fraction(Ac, 2), Fraction(B, xi), 0], [0, 0, -1]]
 
 
 def conic_point(xi, Ac, B, S):
-    """Return a primitive rational point of W^2 = xi X^2 + A X Y + (B/xi) Y^2 (tdconic)."""
-    d = Ac * Ac - 4 * B
-    sol = legendre(1, -d, -4 * xi, S)
-    if sol is None:
+    """Return a primitive integer point of W^2 = xi X^2 + A X Y + (B/xi) Y^2 (tdconic)."""
+    P = A.solve(conic_gram(xi, Ac, B), S)
+    if P is None:
         raise RuntimeError('tdconic: the conic of %d has no rational point' % xi)
-    u, Y, W = sol
-    return A.primitive([Fraction(u - Ac * Y, 2 * xi), Y, W])
-
-
-def legendre(a, b, c, primes):
-    """Return a nonzero integer solution of a x^2 + b y^2 + c z^2 = 0, or None if there is none.
-
-    All primes of a, b, c must be in primes. [Cremona and Rusin, Math. Comp. 72 (2003)]
-    """
-    co, mul = [a, b, c], [1, 1, 1]
-    ps = sorted(set(primes) | {2})
-    # Reduce to squarefree, pairwise coprime coefficients, tracking the coordinates' scale in mul.
-    changed = True
-    while changed:
-        changed = False
-        for p in ps:
-            for i in range(3):
-                if co[i] % (p * p) == 0:
-                    co[i] //= p * p
-                    for j in range(3):
-                        if j != i:
-                            mul[j] *= p
-                    changed = True
-            for i in range(3):
-                j, k = (i + 1) % 3, (i + 2) % 3
-                if co[i] % p == 0 and co[j] % p == 0:
-                    co[i], co[j], co[k] = co[i] // p, co[j] // p, co[k] * p
-                    mul[k] *= p
-                    changed = True
-    a, b, c = co
-    if (a > 0) == (b > 0) == (c > 0):
-        return None
-    for n in co:
-        m = abs(n)
-        for p in ps:
-            m //= p ** A.val(m, p)
-        if m != 1:
-            raise RuntimeError('legendre: a coefficient has a prime outside the list')
-    # the square roots: l^2 = -c/b mod a, m^2 = -a/c mod b, n^2 = -b/a mod c
-    def root(num, den, mod):
-        r, M = 0, 1
-        for p in ps:
-            if mod % p:
-                continue
-            x = num * pow(den, -1, p) % p
-            if p > 2 and A.kronecker(x, p) == -1:
-                return None
-            r, M = A.crt(r, M, A.sqrt_mod(x, p), p), M * p
-        return r
-    l, m, n = root(-c, b, abs(a)), root(-a, c, abs(b)), root(-b, a, abs(c))
-    if None in (l, m, n):
-        return None
-    A_, B_, C_ = abs(a), abs(b), abs(c)
-    z0 = A.crt(m % B_, B_, 0, A_ * C_) if B_ > 1 else 0
-    y1 = A.crt(pow(n, -1, C_) if C_ > 1 else 0, C_, l * z0 % A_, A_) if A_ > 1 or C_ > 1 else 0
-    y2 = A.crt(0, C_, l * B_ % A_, A_)
-    B = [[1, y1, z0], [0, y2, B_], [0, A_ * C_, 0]]     # a basis of the lattice of the congruences (index |abc|)
-    G = [[sum(abs(w) * B[i][k] * B[j][k] for k, w in enumerate((a, b, c))) for j in range(3)] for i in range(3)]
-    U = A.lll_gram(G)
-    R = [[sum(U[k][cc] * B[k][i] for k in range(3)) for i in range(3)] for cc in range(3)]
-    for s in range(1, 4):
-        for c1 in range(-s, s + 1):
-            for c2 in range(-s, s + 1):
-                for c3 in range(-s, s + 1):
-                    if max(abs(c1), abs(c2), abs(c3)) < s:
-                        continue
-                    v = [c1 * R[0][i] + c2 * R[1][i] + c3 * R[2][i] for i in range(3)]
-                    if a * v[0] ** 2 + b * v[1] ** 2 + c * v[2] ** 2 == 0:
-                        return [v[i] * mul[i] for i in range(3)]
-    raise RuntimeError('legendre: no solution among the small vectors')
+    return P
 
 
 def pairing(Ac, B, S, Xi):
@@ -546,53 +466,21 @@ def char_primes(mm, T, R, PR, pmax):
 def _char_scan(mm, T, R, PR, pmax, slack):
     """Return (char_primes's primes or None, a kernel combination of R as a bitmask once the rank stays short of #R
     for slack usable primes in a row, else None)."""
-    if len(R) == 0:
-        return [], None
-    D = cv.cinv(mm)[2]
-    basis, keep, seen, idle = [], [], set(), 0
-    for p in itertools.chain(PR, cv._fallback_primes(pmax + 1, set(PR))):
+    def rows(p):
         A.tick()
-        if p in seen:
-            continue
-        seen.add(p)
-        if p < 3 or not A.is_prime(p) or D % p == 0:
-            continue
-        grew = False
-        for e in A.roots_mod(T, p):
-            grew |= A.insert(basis, sum(chi(T, P, p, e) << i for i, P in enumerate(R)))
-        if grew:
-            keep.append(p)
-            idle = 0
-            if len(basis) == len(R):
-                return keep, None
-        else:
-            idle += 1
-            if slack is not None and idle >= slack:
-                return None, cv._kernel(basis, len(R))
-    return None, None
+        return [A.pack([chi(T, P, p, e) for P in R]) for e in A.roots_mod(T, p)]
+    keep, full, c = cv.scan_primes(cv.cinv(mm)[2], PR, pmax + 1, len(R), rows, slack)
+    return keep if full else None, c
 
 
 def saturate(mm, T, gens, pts, PR, pmax):
-    """Return (the points, 2-saturated where needed, the primes of char_primes for gens + points, or None).
-
-    A kernel combination with a point in it lies in 2E(Q) (up to slack's chance): it is halved over Q and replaces
-    one of its points, so the new points with the torsion span a lattice containing the old."""
+    """Return (the points, 2-saturated where needed, the primes of char_primes for gens + points, or None)."""
     pr = char_primes(mm, T, gens + pts, PR, pmax)
     if pr is not None:
         return pts, pr
     F = lambda z: (Fraction(z[0]), Fraction(z[1]))
-    gens, pts = [F(z) for z in gens], [F(z) for z in pts]
-    for _ in range(4 * len(pts) + 4):
-        R = gens + pts
-        pr, c = _char_scan(mm, T, R, PR, pmax, cv.SAT_PRIMES)
-        if c is None:
-            return pts, pr
-        mine = [i - len(gens) for i in range(len(gens), len(R)) if c >> i & 1]
-        H = cv._halve(mm, cv._combination(mm, R, c)) if mine else None
-        if H is None:
-            break
-        pts[mine[0]] = H
-    return pts, char_primes(mm, T, gens + pts, PR, pmax)
+    return cv.saturate(mm, [F(z) for z in gens], [F(z) for z in pts],
+                       lambda R, slack: _char_scan(mm, T, R, PR, pmax, slack))
 
 
 def bound(Bs, w):
@@ -625,14 +513,13 @@ def ct_allowance(descent_s, left, ctsec=None):
 def _prove(mm, P, PTS, PR, pmax, r0, ct, ctsec, budget):
     t0 = time.monotonic()
     S = sorted({2} | set(P))
-    b2, b4, b6, _ = cv.binv(mm)
-    T = [16 * b6, 8 * b4, b2, 1]
+    T = cv.division_cubic(mm)
     roots = sorted(cv.int_roots(T))
     if not roots:
         raise RuntimeError('tdprove: E(Q)[2] = 0')
     w = cv.rootno(mm, P)
     D = [isogeny(T, e, S) for e in roots]
-    Th = [(pairing(d[1], d[2], S, d[3]), pairing(-2 * d[1], d[1] ** 2 - 4 * d[2], S, d[4])) for d in D]
+    Th = [(pairing(d[1], d[2], S, d[3]), pairing(*isog(d[1], d[2]), S, d[4])) for d in D]
     Bs = [d[7] - t1[3] - t2[3] for d, (t1, t2) in zip(D, Th)]
     skipped, CE, CI = [], None, [None] * len(D)
     # the pairings' own budget within the descent's; its end raises arith.TimeUp
@@ -649,7 +536,7 @@ def _prove(mm, P, PTS, PR, pmax, r0, ct, ctsec, budget):
             skipped.append((who, 'time', str(e).strip() or 'no time left'))
         except ctp.Costly as e:
             skipped.append((who, 'cost', '%.0f s' % e.seconds))
-        except (RuntimeError, ValueError, ZeroDivisionError) as e:     # the search failed (CTSKIP in tower.gp)
+        except ctp.FAILED as e:                 # the search failed (CTSKIP in tower.gp)
             skipped.append((who, 'fail', str(e).strip()))
         return None
     # Most lifted quartics first, where a pairing can gain most; each runs only while the bound is above r0.
@@ -663,7 +550,8 @@ def _prove(mm, P, PTS, PR, pmax, r0, ct, ctsec, budget):
                 Bs = [min(Bs[t], D[t][7] - Th[t][0][3] - CE[4]) for t in range(len(D))]
             continue
         d = D[i]
-        E2 = cv.minimal([0, -2 * d[1], 0, d[1] ** 2 - 4 * d[2], 0], S)[0]
+        a2, b2 = isog(d[1], d[2])
+        E2 = cv.minimal([0, a2, 0, b2, 0], S)[0]
         CI[i] = timed('%d' % (i + 1), E2)
         if CI[i] is not None:
             Bs[i] = min(Bs[i], d[7] - Th[i][1][3] - CI[i][4])
@@ -739,8 +627,7 @@ def _plus(a, b):
 def _conic_point(d, a, b, S):
     """Return a point of W^2 = d X^2 + a X Y + (b/d) Y^2 with W0 != 0 and easy to factor."""
     P0 = conic(d, a, b, S)          # reused from the descent
-    G = [[d, Fraction(a, 2), 0], [Fraction(a, 2), Fraction(b, d), 0], [0, 0, -1]]
-    Q = A.param(G, P0)
+    Q = A.param(conic_gram(d, a, b), P0)
     for n in range(1, 60):
         for u in range(-n, n + 1):
             v = n - abs(u)
@@ -758,7 +645,7 @@ def _conic_point(d, a, b, S):
 def lift(d, a, b, S):
     """Return the element of L of a class of Sel_2(E) above d in ker Theta_1, and |W0 c|."""
     X0, Y0, W0 = _conic_point(d, a, b, S)
-    a2, b2 = -2 * a, a * a - 4 * b
+    a2, b2 = isog(a, b)
     c_extra = 1
     for q, k in (A.factor(abs(W0)) if abs(W0) > 1 else []):
         if q in S:
@@ -784,10 +671,10 @@ def lift(d, a, b, S):
         p1 = u0 * c1 + u1 * c0 - a * u1 * c1
         tr = Fraction(2 * p0 - a * p1, zn)
         wsq = q4(d, a, b, s, t)
-        cv = _class_x(tr, wsq, W0, p)
-        if cv is None:
+        c_v = _class_x(tr, wsq, W0, p)
+        if c_v is None:
             raise RuntimeError('lift: c_v is 0 at %d' % p)
-        t_v = [(x + y) % 2 for x, y in zip(cv, loc(c_extra, p))]
+        t_v = [(x + y) % 2 for x, y in zip(c_v, loc(c_extra, p))]
         for f in kernel2(Wp[p], len(basis(p))):
             for i, g in enumerate(G):
                 rows[i].append(sum(x * y for x, y in zip(loc(g, p), f)) % 2)
@@ -805,11 +692,11 @@ def twotor(mm, S):
     c4, c6, _ = cv.cinv(mm)
     I, J = c4, 2 * c6
     F = ctp.cubic(I, J)
-    b2_, b4, b6, _ = cv.binv(mm)
-    T = [16 * b6, 8 * b4, b2_, 1]
+    b2_ = cv.binv(mm)[0]
+    T = cv.division_cubic(mm)
     e = sorted(cv.int_roots(T))[0]
     a, b = ab(T, e)
-    a2, b2 = -2 * a, a * a - 4 * b
+    a2, b2 = isog(a, b)
     Q = []
     for c in selmer(S, images(a2, b2, S)):
         g = ctp.minimise([c, 0, a2, 0, Fraction(b2, c)], I, J)
@@ -830,7 +717,10 @@ def twotor(mm, S):
             g, m = ctp.classg(xi, I, J, F, S, (sorted(set(S) | {3}), [cf]))     # N(xi) = (d W0 c)^2
             if m is None:
                 raise RuntimeError('twotor: no quartic for the lift of %d' % d)
-            Q.append(g)
+            if any(Fraction(c).denominator != 1 for c in g):    # unminimised: the pairing is skipped, the bound stands
+                raise RuntimeError('twotor: the quartic of the lift of %d is not integral: %s'
+                                   % (d, [str(Fraction(c)) for c in g]))
+            Q.append([int(c) for c in g])
     return [ctp.nice(ctp.reduce(g), F, S) for g in Q]
 
 
@@ -840,6 +730,8 @@ def twotor_ct(mm, S, left=None):
     Raises Costly once the projected cost exceeds left seconds, and RuntimeError, ValueError or ZeroDivisionError when
     the search fails.
     """
+    if left is not None and left <= 0:
+        raise ctp.Costly(0.0)        # no allowance: not even the 2-isogeny route's setup
     t = time.monotonic()
     Q = twotor(mm, S)
     return ctp.ctq(mm, S, Q, True, None if left is None else left - (time.monotonic() - t))

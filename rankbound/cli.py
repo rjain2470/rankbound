@@ -7,6 +7,7 @@
   rankbound status [DIR]                    the runs in a work folder
   rankbound check WITNESS...                check witnesses (PARI/GP)
   rankbound unpack BUNDLE [--ids IDS]       write a bundle's witnesses as files (sha256 checked), to check them
+  rankbound fetch ID [--record RECORD]      download one witness of the database (sha256 checked), to check it
 
 CURVE is a1,a2,a3,a4,a6 or a4,a6.  Run the same command again to resume (a stopped run prints it).
 stdout has the results: each curve's bound and witness (or how its run stopped and the command that resumes it),
@@ -17,15 +18,14 @@ Exit status: 0 success, 1 failure, 2 usage error, 3 stopped at the time limit (r
 # The CLI only parses options and renders lines; the runner, shared with the API, does the work.
 import argparse, errno, json, logging, math, os, re, shlex, sys
 
-from .messages import HYP, MESSAGES, STATES, STATUS, core_hours, rank_text, shown, text
+from .messages import HYP, MESSAGES, RESULT_HYP, STATES, core_hours, rank_of, result_words, shown, text
 from . import core, runner
 from .runtime import DETAIL, LOG, interruptible, say
 
 DIR = runner.DIR
 EST_ECM_HOURS = 0.05                    # 3 minutes of factoring for --estimate without --ecm-hours
-RESULT_HYP = {True: 'assuming the GRH', False: 'unconditionally'}
 # the events that are results (stdout without --json); all others are progress (stderr)
-RESULTS = frozenset(('end', 'rejected', 'done_before', 'in_table', 'stopped', 'interrupted', 'resume', 'best_so_far',
+RESULTS = frozenset(('end', 'rejected', 'unreadable', 'done_before', 'in_table', 'stopped', 'interrupted', 'resume', 'best_so_far',
                      'attempted', 'final_too_long', 'final_budget', 'list_failed', 'list', 'list_unknown', 'list_none'))
 
 
@@ -128,7 +128,7 @@ def checked_options(a):
         usage('bad_primes_empty')
     ids = None if a.ids is None else entries(a.ids)
     if ids is not None and not all(ids):
-        raise core.Usage('--ids %r contains an empty id.' % a.ids)
+        raise core.Usage(text('ids_blank', ids=a.ids))
     E = curve_text(curve) if curve else None
     runner.well_formed(E, entries(a.bad_primes) if a.bad_primes else None)    # (a singular curve is a failure)
     got = {}
@@ -216,8 +216,7 @@ def stopped(a, it):
     best = e.result if e.result is not None and e.result.checked else None
     for key, res in (('best_so_far', best), ('attempted', e.attempted)):
         if res is not None:
-            say(key, rank=rank_text(res.rank_bound, res.rank_lower_bound, res.r_proved), hyp=HYP[res.grh],
-                path=shown(res.witness))
+            say(key, rank=rank_of(res), hyp=HYP[res.grh], path=shown(res.witness))
     cmd = e.resume or a.resume
     final(e.outcome, e.reason, cmd)
     emit(a, core.outcome_json(it.name, e.outcome, resume=cmd, best=best, attempted=e.attempted, reason=e.reason,
@@ -237,10 +236,8 @@ def final(outcome, reason, cmd):
 
 def in_table(known, a, curve=None):
     """Render the table entry of a curve in witnesses.tsv."""
-    say('in_table', rank=rank_text(known.rank_bound, known.rank_lower_bound, known.r_proved),
-        hyp='assuming the GRH' if known.grh else 'unconditionally')
+    say('in_table', rank=rank_of(known), hyp=RESULT_HYP[known.grh])
     emit(a, known.to_json(curve))
-    return 0
 
 
 def report(res, a, curve=None):
@@ -251,8 +248,7 @@ def report(res, a, curve=None):
     elif res.checked is False:
         say('rejected', check=res.details.get('check') or '?', reason=res.details.get('reason') or '')
     elif not res.details.get('earlier'):
-        say('end', rank=rank_text(res.rank_bound, res.rank_lower_bound, res.r_proved), hyp=RESULT_HYP[res.grh],
-            path=shown(res.witness), checked=' (checked)' if res.checked else '')
+        say('end', **result_words(res))
     if res.outcome in core.FINAL:
         final(res.outcome, (res.details.get('final') or {}).get('reason'), res.resume)
     emit(a, dict(res.to_json(curve), resume=res.resume or a.resume))
@@ -262,13 +258,37 @@ def report(res, a, curve=None):
 def cmd_unpack(a):
     """Run `rankbound unpack`: write the bundle's witnesses into DIR, each checked against its sha256."""
     from . import bundle
+    ids = None if a.ids is None else entries(a.ids)
+    if ids is not None and not all(ids):                # as bound: an empty --ids is not "all"
+        usage('ids_empty_unpack' if not a.ids.strip() else 'ids_blank', ids=a.ids)
     try:
-        for p in bundle.unpack(a.bundle, a.dir, entries(a.ids) if a.ids else None):
+        for p in bundle.unpack(a.bundle, a.dir, ids):
             print(p)
     except (OSError, ValueError, KeyError) as e:
         print(str(e), file=sys.stderr)
         return 1
     return 0
+
+
+def cmd_fetch(a):
+    """Run `rankbound fetch`: download the witness of one curve of the database's record into DIR."""
+    from . import fetch
+    try:
+        path, meta = fetch.fetch(a.id, a.dir, a.record)
+    except (OSError, ValueError, KeyError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print(path)
+    print('From record %s. To check it, run: rankbound check %s' % (meta['id'], shlex.quote(path)))
+    return 0
+
+
+def curve_id(s):
+    from .fetch import curve_id as parse
+    try:
+        return parse(s)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e).rstrip('.'))
 
 
 def cmd_status(a):
@@ -280,7 +300,7 @@ def cmd_status(a):
     print(H.format('name', 'relations', 'core-hours', 'estimate', 'rank bound', 'status'))
     num = lambda x, f: f.format(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else '?'   # a record edited by hand
     for s in rows:
-        st = STATUS[4] if s['state'] == 'checked' else STATUS[3] if s['state'] == 'finished' else STATES.get(s['state'], s['state'])
+        st = STATES.get(s['state'], s['state'])
         print(H.format(str(s['name']), num(s['relations'], '{:,}'), num(s['core_hours'], '{:.2f}'),
                        '' if s['estimate'] is None else num(s['estimate'], '{:.2f}'),
                        '' if s['rank_bound'] is None else str(s['rank_bound']), str(st)))
@@ -305,8 +325,9 @@ def options(s):
                         "job's allocation)")
     s.add_argument('--max-hours', type=positive(float, zero=True), metavar='H', help='stop after H hours')
     s.add_argument('--budget', type=positive(float), metavar='H',
-                   help='the core-hours the sieve may use for a curve in all, across resumes (default 3 times its '
-                        'estimate, at least 1); a resume can raise it, not lower it')
+                   help='the core-hours a curve may use in all, checks included, across resumes (default 3 times '
+                        'its estimate, at least 1, grown after each check to cover the checks still expected); a '
+                        'resume can raise it, not lower it')
     s.add_argument('--dir', default=DIR, help='the work folder (default ./%s)' % DIR)
     s.add_argument('--compute', action='store_true', help='compute even if the curve is in the table')
     s.add_argument('--estimate', action='store_true',
@@ -362,6 +383,11 @@ def main(argv=None):
     s.add_argument('--ids', metavar='IDS', help='the ids of the curves to unpack (default: all)')
     s.add_argument('--dir', default='witnesses', metavar='DIR', help='where to write them (default ./witnesses)')
     s.set_defaults(f=cmd_unpack, json=False, verbose=False)
+    s = sp.add_parser('fetch'); s.add_argument('id', type=curve_id, metavar='ID', help='the curve, e.g. 3862 or icarm3862')
+    s.add_argument('--dir', default='witnesses', metavar='DIR', help='where to write it (default ./witnesses)')
+    s.add_argument('--record', metavar='RECORD',
+                   help='the Zenodo record, by id or DOI (default: the latest version of 10.5281/zenodo.23479585)')
+    s.set_defaults(f=cmd_fetch, json=False, verbose=False)
     a, extra = p.parse_known_args(argv)
     if extra:                           # a second curve, or an unknown option
         if a.cmd == 'bound' and not any(x.startswith('-') and not CURVE.fullmatch(x) for x in extra):

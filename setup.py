@@ -3,6 +3,7 @@
 from a checkout or from GitHub (`pip install git+https://github.com/rjain2470/rankbound`) is ready to run.  The compiled
 programs are native code: the wheel is tagged for the platform that built it (py3-none-PLATFORM), never py3-none-any,
 and the source distribution carries no binaries.  The metadata is in pyproject.toml."""
+import hashlib
 import os
 import platform
 import re
@@ -36,19 +37,20 @@ PROGRAMS = NATIVE['PROGRAMS']
 class BuildPy(build_py):
     def run(self):
         flags = NATIVE['OPT'] + NATIVE['WARN'] + NATIVE['THREADS']      # no -Werror: another compiler may warn
-        for prog in PROGRAMS:
+        for prog in PROGRAMS:       # always compiled: a binary newer than its source may be of another source
             out, src = os.path.join(HERE, prog), os.path.join(HERE, prog + '.c')
-            if not os.path.exists(out) or os.path.getmtime(out) < os.path.getmtime(src):
-                cc = os.environ.get('CC', 'cc')
-                print('compiling %s with %s' % (prog, cc))
-                try:
-                    subprocess.check_call([cc] + flags + ['-o', out, src] + NATIVE['LIBS'])
-                except OSError:
-                    sys.exit('rankbound needs a C compiler to build its native programs (macOS: xcode-select '
-                             '--install; Debian/Ubuntu: apt install gcc). Set CC to use another; %s was not found.' % cc)
-                except subprocess.CalledProcessError as e:
-                    sys.exit('rankbound: %s could not compile %s.c (exit %d); its messages are above.'
-                             % (cc, prog, e.returncode))
+            with open(src, 'rb') as f:
+                sha = hashlib.sha256(f.read()).hexdigest()
+            cc = os.environ.get('CC', 'cc')
+            print('compiling %s with %s' % (prog, cc))
+            try:
+                subprocess.check_call([cc] + flags + ['-DSOURCE_SHA256="%s"' % sha, '-o', out, src] + NATIVE['LIBS'])
+            except OSError:
+                sys.exit('rankbound needs a C compiler to build its native programs (macOS: xcode-select '
+                         '--install; Debian/Ubuntu: apt install gcc). Set CC to use another; %s was not found.' % cc)
+            except subprocess.CalledProcessError as e:
+                sys.exit('rankbound: %s could not compile %s.c (exit %d); its messages are above.'
+                         % (cc, prog, e.returncode))
         super().run()
         for prog in PROGRAMS:            # the programs go into the wheel directly: they are not in the sdist's manifest
             self.copy_file(os.path.join(HERE, prog), os.path.join(self.build_lib, prog))

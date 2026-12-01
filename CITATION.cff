@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: rankbound
+abstract: >-
+  Upper bounds on the rank of elliptic curves over Q, with witnesses that an independent checker verifies.
+  For curves with rational 2-torsion, the bound is unconditional, by descent via 2-isogeny; for curves without,
+  it assumes the GRH for the Dedekind zeta functions of unramified quadratic extensions of the cubic field
+  of the curve.
+authors:
+  - family-names: Jain
+    given-names: Ritik
+    orcid: "https://orcid.org/0009-0003-3950-8581"
+    affiliation: University of Connecticut
+version: 3.1.0
+license: GPL-2.0-or-later
+repository-code: "https://github.com/rjain2470/rankbound"
+# doi: 10.5281/zenodo.NNNNNNNN    # the software's DOI, once it has one
+keywords:
+  - elliptic curves
+  - Mordell-Weil rank
+  - 2-descent
+  - Selmer groups
+# the database is a reference, not an identifier: formatters would cite its DOI as the software's
+references:
+  - type: database
+    title: Rankbound
+    abstract: The database of witnesses for the curves of ICARM's Elliptic Curve Rank Leaderboard
+    authors:
+      - family-names: Jain
+        given-names: Ritik
+        orcid: "https://orcid.org/0009-0003-3950-8581"
+        affiliation: University of Connecticut
+    doi: 10.5281/zenodo.23479585
+    url: "https://doi.org/10.5281/zenodo.23479585"
+    license: CC-BY-4.0

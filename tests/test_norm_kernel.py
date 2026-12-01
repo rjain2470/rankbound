@@ -1,9 +1,8 @@
 """The norm-kernel bound in format 6 (rankbound-selmer-witness-6).  N: K(S, 2) -> Q(S, 2)
 is onto and Sel_2 lies in ker N, so dim Sel_2 <= dim(Sel_2 cap V) + U - 1 - #S - dim(V cap ker N).  Honest witnesses
 (the prover's, and format 6 of the format-4 fixtures, with and without elements) are accepted; every change of the new
-claims is rejected; the attack corpus's single changes (test_check_attack) run on format 6; formats 4 and 5 keep
-their meaning and reject the new claims; a witness format 5's packing cannot write falls back to format 4 with format
-4's bound."""
+claims is rejected; the attack corpus's single changes (test_check_attack) run on format 6; format 4 keeps its
+meaning and rejects the new claims; a witness the packing cannot write falls back to format 4 with format 4's bound."""
 import copy, gzip, json, os, shutil, tempfile, unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
@@ -15,7 +14,7 @@ import test_check_attack as attack
 DATA = os.path.join(TESTS, 'data')
 FULL = bool(os.environ.get('RANKBOUND_TEST_FULL'))
 QUIET = lambda *a: None
-F6, F5, F4 = 'rankbound-selmer-witness-6', 'rankbound-selmer-witness-5', 'rankbound-selmer-witness-4'
+F6, F4 = 'rankbound-selmer-witness-6', 'rankbound-selmer-witness-4'
 NEW = ('dim_V_cap_ker_N', 'S_norm')
 
 
@@ -141,7 +140,7 @@ class TestHonest(Tmp):
 
     def test_fixtures(self):
         """37a1 (rank 1), 571a1 (rank 0, dim Sel_2 = 2; its pairing gives 0) and 37a1_cited with their elements; and
-        without elements, where the norm kernel alone gives parity_floor(U - 1 - #S, w) = 1, 2, 1, below format 5's
+        without elements, where the norm kernel alone gives parity_floor(U - 1 - #S, w) = 1, 2, 1, below format 4's
         parity_floor(U, w) = 3, 4, 3 (so S_bk decided before)."""
         for name, with_el, S in (('37a1', True, 1), ('571a1', True, 0), ('37a1_cited', True, 1),
                                  ('37a1', False, 1), ('571a1', False, 2), ('37a1_cited', False, 1)):
@@ -208,8 +207,8 @@ class TestSieve(Tmp):
 class TestMutations(Tmp):
     def test_new_claims(self):
         """Every change of dim_V_cap_ker_N, S_norm and S (+-1, 0, doubled) is rejected, the statement changed
-        with S (so that only the claim is wrong) or not; so is a format-6 witness without them, a format-5 or 4
-        label on one with them, and a format-5 witness given them."""
+        with S (so that only the claim is wrong) or not; so is a format-6 witness without them, a format-4 label on
+        one with them, and a format-4 witness given them."""
         bad = []
         for key, (S, c) in honest6(self).items():
             for x in NEW + ('S',):
@@ -234,16 +233,15 @@ class TestMutations(Tmp):
                 del d['claims'][x]
                 if self.raw(d)['verdict'] != 'rejected':
                     bad.append((key, 'without', x))
-            for lab in (F5, F4):
-                d = copy.deepcopy(c)
-                d['format'] = lab
-                if self.raw(d)['verdict'] != 'rejected':
-                    bad.append((key, 'label', lab))
+            d = copy.deepcopy(c)
+            d['format'] = F4
+            if self.raw(d)['verdict'] != 'rejected':
+                bad.append((key, 'label', F4))
         self.assertEqual(bad, [])
-        f5 = attack.to5(load('37a1'))
-        self.assertEqual(self.raw(f5)['verdict'], 'accepted')
-        f5['claims'].update(dim_V_cap_ker_N=2, S_norm=1)
-        v = self.raw(f5)
+        f4 = load('37a1')
+        self.assertEqual(self.raw(f4)['verdict'], 'accepted')
+        f4['claims'].update(dim_V_cap_ker_N=2, S_norm=1)
+        v = self.raw(f4)
         self.assertEqual(v['verdict'], 'rejected')
         self.assertIn('claims must be an object', v['reason'])
 
@@ -267,22 +265,21 @@ class TestMutations(Tmp):
 
 class TestOldFormats(Tmp):
     def test_fixtures_unchanged(self):
-        """The format-4 fixtures and their format 5 keep their bounds (no new claims), and a format-4 or 5 witness
-        rewritten by the prover stays format 5, without the new claims."""
+        """The format-4 fixtures keep their bounds (no new claims), and a format-4 witness rewritten by the prover stays
+        format 4, unpacked, without the new claims."""
         for name, S in (('37a1', 1), ('571a1', 0), ('37a1_cited', 1)):
             with self.subTest(name):
                 c = load(name)
                 self.assertEqual(c['format'], F4)
-                for d in (c, attack.to5(c)):
-                    v = self.raw(d)
-                    self.assertEqual((v['verdict'], v['rank_upper_bound']), ('accepted', S), v['reason'])
+                v = self.raw(c)
+                self.assertEqual((v['verdict'], v['rank_upper_bound']), ('accepted', S), v['reason'])
                 p, w = self.written(witness.read(os.path.join(DATA, name + '.witness.json')))
-                self.assertEqual(w['format'], F5)
+                self.assertEqual(w, c)
                 self.assertFalse(set(NEW) & set(w['claims']))
                 self.assertEqual(check.check(p)['rank_upper_bound'], S)
 
     def test_unpackable_falls_back(self):
-        """A format-6 witness whose second elimination is not on a superset of pivots (format 5's packing cannot write
+        """A format-6 witness whose second elimination is not on a superset of pivots (the packing cannot write
         it) is written in format 4, with format 4's claims, S and statement, and accepted: 571a1 without
         elements, ops_s and pivots_s empty (k = ns)."""
         c = load('571a1')

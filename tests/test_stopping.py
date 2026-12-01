@@ -223,7 +223,7 @@ class TestBudget(FakeRun, unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             st = runtime.RunStore(d)
             st.begin({'k': 1})
-            self.assertIsNone(st.set_budget(0.0))
+            self.assertIsNone(st.set_budget(None))
             self.assertEqual(st.set_budget(2.0), 6.0)
             self.assertEqual(st.set_budget(5.0), 6.0)
             with self.assertLogs('rankbound', 'INFO') as lg:        # a smaller one is not used, and says so

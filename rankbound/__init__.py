@@ -42,10 +42,10 @@ def rankbound(E: Sequence[Union[int, str]], *, r: Optional[int] = None,
 
     workdir is this curve's own folder (default rankbound_work/NAME); calling again with it resumes.  points are
     pairs (x, y) of ints, Fractions or strings like '-3/4'.  The run raises Stopped at max_hours or at the Slurm
-    job's end, whichever is first.  budget is the core-hours allowed across resumes (default 3 times the estimate,
-    at least 1); when it is spent the result's outcome is 'budget'.  cores defaults to RANKBOUND_CORES, else what
-    this machine or job provides (see rankbound/machine.py).  The other keyword arguments are the options of the
-    same name of `rankbound bound`.
+    job's end, whichever is first.  budget is the core-hours allowed across resumes, checks included (default 3 times
+    the estimate, at least 1, grown after each check to cover the checks still expected); when it is spent the
+    result's outcome is 'budget'.  cores defaults to RANKBOUND_CORES, else what this machine or job provides (see
+    rankbound/machine.py).  The other keyword arguments are the options of the same name of `rankbound bound`.
     """
     from . import runner
     return runner.bound(E, r=r, points=points, relations=relations, uncond=uncond, bad_primes=bad_primes,

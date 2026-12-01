@@ -165,7 +165,7 @@ class TestForgery(unittest.TestCase):
     """Witnesses forged from honest ones (the 2.0 code review): ICARM #2209's Cassels-Tate data with an extra prime
     listed twice (and its point twice), its rank raised and the claims lowered to rank <= -1, which the checker
     accepted before the extra primes had to be strictly increasing; a negative bound; a singular model."""
-    FORGED = os.path.join(TESTS, 'data', 'forged2209.cert.json')
+    FORGED = os.path.join(TESTS, 'data', 'forged2209.witness.json')
 
     def setUp(self):
         with open(self.FORGED) as f:

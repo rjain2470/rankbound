@@ -13,7 +13,7 @@ LAYERS = (
     ('runtime',),                               # run identity, budgets, artifacts, processes, the work folder
     ('arith', 'curve', 'field', 'linalg'),      # exact arithmetic and the native kernels' formats
     ('witness',),                               # the witness formats and statements
-    ('sieve', 'ctp', 'bundle'),                 # the sieve's relations; the Cassels-Tate pairing; bundles
+    ('sieve', 'ctp', 'bundle', 'fetch'),        # the sieve's relations; the Cassels-Tate pairing; bundles, a fetch
     ('descent', 'selmer'),                      # the routes' mathematics
     ('runner',),                                # normalize, route, execute, verify, publish
     ('cli', '__init__', '__main__'),            # the command line and the package's facade

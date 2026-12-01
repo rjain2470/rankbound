@@ -1,5 +1,5 @@
 """Shared by the tests: the honest witnesses of every format (corpus) and paths in them (paths, get, put, drop),
-the format-3 witness of ICARM #0 (wit0), a Solver without __init__ (bare_solver), the failed
+the witness of ICARM #0 with unpacked lists (wit0), a Solver without __init__ (bare_solver), the failed
 checks of a witness (fails), a route's run through the runner (run_route), the GP function td1 of the 2-isogeny
 descent (DESCENT), PARI's rows of relations (REFROWS) and whether a process has ended (ended)."""
 import atexit, copy, json, os, shutil, tempfile
@@ -14,6 +14,15 @@ ICARM0_RELS = ('-83,1 -7,1 -4,1 -3,1 -2,1 2,1 3,1 4,1 5,1 7,1 39,1 45,1 117,1 -2
                '-1,4 3,4 -2,5 -1,5 1,5 2,5 7,5 58,5 507,5 -1,6 -43,7 -5,7 1,7 3,7 -4,9 -7,11 -5,11 -8,15 -9,16 91,31 '
                '-17,43 130,97').split()
 _WIT0 = []
+
+
+def roots(f, p):
+    """Return the distinct roots of F mod p in P^1(F_p), with r = p for (1:0), by trial: the siever's oracle."""
+    c0, c1, c2, c3 = (c % p for c in f)
+    rs = [r for r in range(p) if (((c3 * r + c2) * r + c1) * r + c0) % p == 0]
+    if c3 == 0:
+        rs.append(p)
+    return rs
 
 
 def ended(pid):
@@ -31,13 +40,13 @@ def ended(pid):
 
 
 def wit0():
-    """Return the path of a copy of ICARM #0's format-3 witness (rank <= 0; tests/data/icarm0.f3.cert.json, written
-    by rankbound 2's class group method from ICARM0_RELS, which no longer writes format 3), removed at exit."""
+    """Return the path of a copy of ICARM #0's witness with unpacked lists (rank = 0, GRH; tests/data/
+    icarm0.witness.json, the prover's, its norm-kernel claims dropped), removed at exit."""
     if not _WIT0:
         d = tempfile.mkdtemp(prefix='rankbound_wit0')
         atexit.register(shutil.rmtree, d, True)
-        p = os.path.join(d, 'icarm0.cert.json')
-        shutil.copyfile(os.path.join(TESTS, 'data', 'icarm0.f3.cert.json'), p)
+        p = os.path.join(d, 'icarm0.witness.json')
+        shutil.copyfile(os.path.join(TESTS, 'data', 'icarm0.witness.json'), p)
         _WIT0.append(p)
     return _WIT0[0]
 
@@ -58,7 +67,7 @@ def bare_solver(S, M=None, **kw):
 
 def fails(c, d, name='t'):
     """Return the names of the failed checks of the witness dict c (written to the folder d)."""
-    path = os.path.join(d, name + '.cert.json')
+    path = os.path.join(d, name + '.witness.json')
     with open(path, 'w') as f:
         json.dump(c, f)
     from rankbound import check as verifier
@@ -100,13 +109,9 @@ refrows(K, rels) =
 
 def corpus():
     """Return {name: (the true rank, the witness)}: the honest witnesses of tests/data/corpus.json (the prover's:
-    formats 4 and 2-isogeny, every bound the true rank) and of ICARM #0 (format 2) and the format-3 files."""
+    Selmer witnesses with unpacked lists and 2-isogeny witnesses, every bound the true rank)."""
     with open(os.path.join(TESTS, 'data', 'corpus.json')) as f:
-        out = {k: (v['rank'], v['witness']) for k, v in json.load(f).items()}
-    for name, rank in (('37a1.f3', 1), ('icarm0.f3', 0)):
-        with open(os.path.join(TESTS, 'data', name + '.cert.json')) as f:
-            out[name] = (rank, json.load(f))
-    return out
+        return {k: (v['rank'], v['witness']) for k, v in json.load(f).items()}
 
 
 def paths(x, path=()):

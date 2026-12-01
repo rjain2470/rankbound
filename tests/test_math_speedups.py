@@ -5,7 +5,7 @@ from math import prod
 from fractions import Fraction
 from rankbound import arith as A, curve as C, descent as D
 
-NEW = {f: getattr(D, f) for f in ('lclass', 'legendre', 'char_primes')}   # legendre: its calls only
+NEW = {f: getattr(D, f) for f in ('lclass', 'conic_point', 'char_primes')}   # conic_point: its calls only
 REF = json.load(open(os.path.join(os.path.dirname(__file__), 'data', 'reference.json')))
 
 
@@ -47,7 +47,7 @@ def old_iroot(n, k):
 
 def old_power_base(n):
     for k in range(n.bit_length(), 1, -1):
-        g = C.root(n, k)
+        g = A.iroot(n, k)
         if g is not None and g > 1:
             return g, k
     return n, 1
@@ -76,7 +76,7 @@ def old_rkproof(a0, a, P, r, pts, PR, pmax):
     if r == 0:
         return Q, []
     D = C.cinv(a)[2]
-    rows, keep = [], []
+    rows, keep = {}, []
     for p in PR + [q for q in A.primes(3, pmax) if q not in PR]:
         if p < 3 or not A.is_prime(p) or D % p == 0:
             continue
@@ -248,7 +248,7 @@ class TestRankProof(unittest.TestCase):
                         self.assertEqual((len(got[1]), C.on_curve(a, got[0][0])), (1, True))
         for p in A.primes(3, 400):
             for Q in pts:
-                e = C._sig_root(C._sig_cubic(mm), p)
+                e = C._sig_root(C.division_cubic(mm), p)
                 self.assertEqual(None if e is None else C._sig_value(Q, p, e), old_two_sig(mm, Q, p))
 
 
@@ -338,32 +338,22 @@ class TestDescent(unittest.TestCase):
                     self.assertEqual(new, old)
         self.assertGreater(fallback, 100)
 
-    def test_legendre(self):                        # a solution of every soluble conic (the captured ones too)
+    def test_conic_point(self):                     # a point of every soluble conic (the captured ones too)
         rng = random.Random(9)
-        cases = list(self.calls['legendre'])
-        soluble = len(cases)
+        cases = list(self.calls['conic_point'])
         ps = [2, 3, 5, 7, 11, 13]
-        for _ in range(500):                        # soluble ones: x^2 a + y^2 b + z^2 c = 0 from a point
-            x, y, z = [rng.randint(1, 40) for _ in range(3)]
-            a = rng.choice([1, -1]) * prod(rng.choice(ps) ** rng.randint(0, 9) for _ in range(3))
-            b = rng.choice([1, -1]) * prod(rng.choice(ps) ** rng.randint(0, 9) for _ in range(3))
-            num = -(a * x * x + b * y * y)
-            if num == 0 or num % (z * z):
+        for _ in range(300):                        # soluble ones: B from a point (X, 1, W)
+            xi = rng.choice([1, -1]) * prod(rng.choice(ps) ** rng.randint(0, 3) for _ in range(2))
+            Ac, X, W = rng.randint(-50, 50), rng.randint(-40, 40), rng.randint(0, 40)
+            B = xi * (W * W - xi * X * X - Ac * X)
+            if B == 0 or Ac * Ac == 4 * B:
                 continue
-            c = num // (z * z)
-            cases.append((a, b, c, ps + [p for p, _ in A.factor(abs(c))]))
-            soluble += 1
-        for _ in range(200):                        # random ones, soluble or not
-            co = [rng.choice([1, -1]) * prod(rng.choice(ps) ** rng.randint(0, 30) for _ in range(3)) for _ in '123']
-            cases.append((*co, ps))
+            cases.append((xi, Ac, B, sorted({p for p, _ in A.factor(abs(2 * B * (Ac * Ac - 4 * B)))})))
         self.assertGreater(len(cases), 300)
-        for t, (a, b, c, P) in enumerate(cases):
-            got = D.legendre(a, b, c, P)
-            if t < soluble:
-                self.assertIsInstance(got, list, (a, b, c))
-            if got is not None:
-                self.assertNotEqual(got, [0, 0, 0])
-                self.assertEqual(a * got[0] ** 2 + b * got[1] ** 2 + c * got[2] ** 2, 0)
+        for xi, Ac, B, S in cases:
+            X, Y, W = D.conic_point(xi, Ac, B, S)
+            self.assertNotEqual([X, Y, W], [0, 0, 0])
+            self.assertEqual(xi * X * X + Ac * X * Y + Fraction(B, xi) * Y * Y, W * W, (xi, Ac, B))
 
     def test_char_primes(self):                     # the same primes as the old search, its two stages included
         cases = list(self.calls['char_primes'])

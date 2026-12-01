@@ -21,9 +21,9 @@ class TestWitness(Tmp):
     """witness.py owns the format dispatch and the atomic write; selmer does not re-export them."""
 
     def test_names(self):
-        for n in ('write', 'read', 'encode', 'decode', 'deltas', 'undeltas', 'packable', 'Unpackable', 'FORMATS4'):
+        for n in ('write', 'read', 'encode', 'decode', 'deltas', 'undeltas', 'packable', 'Unpackable'):
             self.assertFalse(hasattr(selmer, n), n)
-        self.assertIs(selmer.FORMAT6, witness.FORMAT6)
+        self.assertIs(selmer.SELMER_NORM_KERNEL, witness.SELMER_NORM_KERNEL)
 
     def test_descent_bytes(self):
         """A descent witness is written as runtime.write_json writes JSON (indent 1, a newline), atomically."""
@@ -37,8 +37,8 @@ class TestWitness(Tmp):
         self.assertEqual(check.check(p)['verdict'], 'accepted')
 
     def test_selmer_round_trip(self):
-        """A format-5 witness read and written again: the same lists, accepted."""
-        c = witness.read(os.path.join(DATA, '571a1.witness.json'))
+        """A packed witness read and written again: the same lists, accepted."""
+        c = witness.read(os.path.join(DATA, '571a1_w6.witness.json'))
         p = os.path.join(self.d, 'a.witness.json.gz')
         witness.write(c, p)
         d = witness.read(p)

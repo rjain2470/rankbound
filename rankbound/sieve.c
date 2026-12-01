@@ -41,6 +41,7 @@ typedef __int128 i128;
 
 static void die(const char *m) { fprintf(stderr, "sieve: %s\n", m); exit(2); }
 static void *xmalloc(size_t n) { void *p = malloc(n ? n : 1); if (!p) die("out of memory"); return p; }
+static void *xrealloc(void *p, size_t n) { p = realloc(p, n); if (!p) die("out of memory"); return p; }
 static double cpu_now(void) { struct timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec + 1e-9 * t.tv_nsec; }
 
 /* ---------- 64-bit arithmetic: primality, rho, inverses */
@@ -65,11 +66,14 @@ static inline uint64_t mredc(const mont_t *M, u128 t) {
     return u >= M->n ? (uint64_t)(u - M->n) : (uint64_t)u;
 }
 static inline uint64_t mmul(const mont_t *M, uint64_t a, uint64_t b) { return mredc(M, (u128)a * b); }
+static uint64_t inv2_64(uint64_t p) {                /* mod 2^64, p odd */
+    uint64_t x = p;
+    for (int i = 0; i < 6; i++) x *= 2 - p * x;
+    return x;
+}
 static void mont_init(mont_t *M, uint64_t n) {
-    uint64_t x = n;
-    for (int i = 0; i < 6; i++) x *= 2 - n * x;
     u128 r = ((u128)1 << 64) % n;
-    M->n = n; M->ni = (uint64_t)0 - x; M->one = (uint64_t)r; M->r2 = (uint64_t)(r * r % n);
+    M->n = n; M->ni = (uint64_t)0 - inv2_64(n); M->one = (uint64_t)r; M->r2 = (uint64_t)(r * r % n);
 }
 static uint64_t mpow(const mont_t *M, uint64_t a, uint64_t e) {
     uint64_t r = M->one;
@@ -116,11 +120,6 @@ static uint32_t invmod32(uint32_t a, uint32_t p) {
     int64_t t = 0, nt = 1; uint32_t r = p, nr = a;
     while (nr) { uint32_t k = r / nr, x = r - k * nr; r = nr; nr = x; int64_t y = t - (int64_t)k * nt; t = nt; nt = y; }
     return (uint32_t)(t < 0 ? t + p : t);
-}
-static uint64_t inv2_64(uint64_t p) {                /* mod 2^64, p odd */
-    uint64_t x = p;
-    for (int i = 0; i < 6; i++) x *= 2 - p * x;
-    return x;
 }
 
 /* ---------- fixed-width integers: magnitude in NL 64-bit limbs (d[0..n)), and a sign */
@@ -313,11 +312,16 @@ static int split(const uint32_t *g, int d, uint32_t *out, uint32_t seed) {
         }
     }
 }
+static uint32_t cb_mod(int i, uint32_t m) {     /* the coefficient c_i mod m, in [0, m) */
+    uint32_t t = big_mod32(&CB[i], m);
+    return CB[i].neg && t ? m - t : t;
+}
 static int cmpu32(const void *x, const void *y) { uint32_t a = *(const uint32_t *)x, b = *(const uint32_t *)y; return a < b ? -1 : a > b; }
 /* The distinct roots of F mod p in P^1, ascending, with r = p for (1 : 0). */
 static int roots_mod(uint32_t p, uint32_t *out) {
     uint32_t f[4]; int n = 0;
-    for (int i = 0; i < 4; i++) { uint32_t m = big_mod32(&CB[i], p); f[i] = CB[i].neg && m ? p - m : m; }
+    for (int i = 0; i < 4; i++) f[i] = cb_mod(i, p);
+    if (!(f[0] | f[1] | f[2] | f[3])) die("F is not primitive");     /* else every point is a root: more than out holds */
     P_ = p;
     if (p < 128) {
         for (uint32_t x = 0; x < p; x++) if (((mm(f[3], x) + f[2]) % p * x % p + f[1]) % p * x % p == (p - f[0]) % p) out[n++] = x;
@@ -360,7 +364,7 @@ static uint8_t *prime_table(uint64_t n) {       /* c[i] = 1 for i composite or <
 
 static uint32_t *FP, *FR; static size_t NFB, CAPFB;
 static void fb_add(uint32_t p, uint32_t r) {
-    if (NFB == CAPFB) { CAPFB = CAPFB ? 2 * CAPFB : 1 << 14; FP = realloc(FP, CAPFB * 4); FR = realloc(FR, CAPFB * 4); if (!FP || !FR) die("out of memory"); }
+    if (NFB == CAPFB) { CAPFB = CAPFB ? 2 * CAPFB : 1 << 14; FP = xrealloc(FP, CAPFB * 4); FR = xrealloc(FR, CAPFB * 4); }
     FP[NFB] = p; FR[NFB] = r; NFB++;
 }
 static void fb_compute(uint64_t lim) {
@@ -381,6 +385,7 @@ static void fb_read(const char *path, uint64_t lim) {    /* the file's own limit
         for (;;) {
             while (*s == ' ' || *s == ',') s++;
             if (*s < '0' || *s > '9') break;
+            if (NFB >= 3 && FP[NFB - 1] == p && FP[NFB - 2] == p && FP[NFB - 3] == p) die("more than 3 roots for a prime in the roots file");
             fb_add((uint32_t)p, (uint32_t)strtoull(s, &s, 10));
         }
     }
@@ -551,7 +556,7 @@ static uint64_t region(double lx, int build, uint64_t cap) {
                 double len = pb[y] - a < 2147483648.0 ? pb[y] - a : 2147483648.0;
                 if (n + len > cap) { a += floor((len - (double)(cap - n)) / 2); len = (double)(cap - n); }
                 if (build) {
-                    if (NSEG == CAPSEG) { CAPSEG = CAPSEG ? 2 * CAPSEG : 64; SEGS = realloc(SEGS, CAPSEG * sizeof *SEGS); if (!SEGS) die("out of memory"); }
+                    if (NSEG == CAPSEG) { CAPSEG = CAPSEG ? 2 * CAPSEG : 64; SEGS = xrealloc(SEGS, CAPSEG * sizeof *SEGS); }
                     SEGS[NSEG++] = (seg_t){(int64_t)a, n, (uint32_t)len, (uint32_t)j};
                 }
                 n += (uint64_t)len;
@@ -678,7 +683,15 @@ static void survivor(uint64_t q, const qlat *L, const surv_t *sv, const uint32_t
 typedef struct { uint64_t x; int64_t ia, ic; uint32_t ba, bc, h, mask; } walk_t;
 static inline void step(walk_t *w) { uint32_t i0 = (uint32_t)w->x & w->mask; w->x += (i0 >= w->ba ? w->ia : 0) + (i0 < w->bc ? w->ic : 0); }
 #define PUSH(w) (*BKP[(w).x >> LOGB]++ = (uint32_t)((w).x & (BR - 1)) | (w).h)
-static int fk_init(walk_t *w, int32_t W, uint32_t pp, uint32_t rho, uint32_t hint) {
+/* record each bucket's fill level before slice s */
+static inline void bk_levels(int s, int nbk) {
+    for (int k = 0; k < nbk; k++) {
+        size_t n = BKP[k] - (BK + (size_t)k * BKCAP);
+        if (n > BKCAP) die("bucket overflow");
+        BKOFF[(size_t)s * NBKMAX + k] = (uint32_t)n;
+    }
+}
+static int fk_init(walk_t *w, int32_t W, uint32_t pp, uint32_t rho, uint32_t hint) {       /* pp <= LIM < 2^31 */
     if (rho >= SKIPV || rho == 0) return 0;
     int32_t p = (int32_t)pp, a0 = -p, b0 = 0, a1 = (int32_t)rho, b1 = 1;
     while (a1 >= W) {
@@ -775,11 +788,7 @@ static void sieve_q(uint64_t q, qlat L, const uint32_t *rho) {
     /* the bucket hits: in the rectangle two walks at once, so their latencies overlap */
     for (int k = 0; k < nbk; k++) BKP[k] = BK + (size_t)k * BKCAP;
     for (int s = 0; s < NSL; s++) {
-        for (int k = 0; k < nbk; k++) {         /* checked per slice: the guard after the last bucket holds one */
-            size_t n = BKP[k] - (BK + (size_t)k * BKCAP);
-            if (n > BKCAP) die("bucket overflow");
-            BKOFF[(size_t)s * NBKMAX + k] = (uint32_t)n;
-        }
+        bk_levels(s, nbk);          /* checked per slice: the guard after the last bucket holds one */
         walk_t A, B; int na = 0;
         for (size_t e = SLB[s]; e < SLB[s + 1]; e++) {
             uint32_t p = FP[e], r = rho[e], h = (uint32_t)(e - SLB[s]) << 16;
@@ -804,18 +813,14 @@ static void sieve_q(uint64_t q, qlat L, const uint32_t *rho) {
         }
         for (; na && A.x < XR; step(&A)) PUSH(A);
     }
-    for (int k = 0; k < nbk; k++) {
-        size_t n = BKP[k] - (BK + (size_t)k * BKCAP);
-        if (n > BKCAP) die("bucket overflow");
-        BKOFF[(size_t)NSL * NBKMAX + k] = (uint32_t)n;
-    }
+    bk_levels(NSL, nbk);
     t = cpu_now(); TM[1] += t - t0; t0 = t;
     double off = log2((double)q) + MFB;
     int sg = 0;
     for (int k = 0; k < nbk; k++) {
         uint64_t X0 = (uint64_t)k << LOGB;
         int npc = 0;
-        if (CAPPC < BR / 512 + NSEG + 1) { CAPPC = BR / 512 + NSEG + 1; PC = realloc(PC, CAPPC * sizeof *PC); if (!PC) die("out of memory"); }
+        if (CAPPC < BR / 512 + NSEG + 1) { CAPPC = BR / 512 + NSEG + 1; PC = xrealloc(PC, CAPPC * sizeof *PC); }
         if (X0 < XR)
             for (uint64_t x = X0; x < X0 + BR && x < XR; x += RW) {
                 uint32_t j = (uint32_t)(x / RW);
@@ -867,7 +872,7 @@ static void sieve_q(uint64_t q, qlat L, const uint32_t *rho) {
                     if (!(((uint64_t)i | pc->j) & 1)) continue;         /* 2 | gcd(a, b) */
                     double v = Gabs((double)i, pc->j);
                     if (v > 0 && P[x] < SCALE * (flog2(v) - off) - 0.5) continue;
-                    if (NSV == CAPSV) { CAPSV = CAPSV ? 2 * CAPSV : 4096; SURV = realloc(SURV, CAPSV * sizeof *SURV); if (!SURV) die("out of memory"); }
+                    if (NSV == CAPSV) { CAPSV = CAPSV ? 2 * CAPSV : 4096; SURV = xrealloc(SURV, CAPSV * sizeof *SURV); }
                     uint32_t pos = pc->off + g * SEG + x;
                     surv_t *sv = SURV + NSV++;
                     sv->i = i; sv->x = pos; sv->j = pc->j; sv->plim = pc->plim; sv->nb = 0;
@@ -900,8 +905,7 @@ static void sieve_q(uint64_t q, qlat L, const uint32_t *rho) {
 static void q_add(uint32_t m, uint32_t a, uint32_t b, uint8_t lg) {
     if (NQ == CAPQ) {
         CAPQ = CAPQ ? 2 * CAPQ : 256;
-        QM = realloc(QM, CAPQ * 4); QA = realloc(QA, CAPQ * 4); QB = realloc(QB, CAPQ * 4); QL = realloc(QL, CAPQ);
-        if (!QM || !QA || !QB || !QL) die("out of memory");
+        QM = xrealloc(QM, CAPQ * 4); QA = xrealloc(QA, CAPQ * 4); QB = xrealloc(QB, CAPQ * 4); QL = xrealloc(QL, CAPQ);
     }
     QM[NQ] = m; QA[NQ] = a; QB[NQ] = b; QL[NQ] = lg; NQ++;
 }
@@ -927,15 +931,17 @@ static void setup(void) {
         size_t f = e;
         for (; f < NBR && FP[f] == p; f++) r[n++] = FR[f] == p ? 0 : FR[f], aff += FR[f] != p;
         for (e = f; (uint64_t)m * p < BR && n; k++) {
-            uint32_t m2 = m * p, r2[4096], n2 = 0, c[4];
-            for (int i = 0; i < 4; i++) { uint32_t t = big_mod32(&CB[i], m2); c[i] = CB[i].neg && t ? m2 - t : t; }
-            for (uint32_t z = 0; z < n; z++) for (uint32_t t = 0; t < p && n2 < 4096; t++) {
-                uint64_t x = r[z] + (uint64_t)t * m, v = z < aff ? ((c[3] * x % m2 + c[2]) * x % m2 + c[1]) * x % m2 + c[0]
-                                                                 : ((c[0] * x % m2 + c[1]) * x % m2 + c[2]) * x % m2 + c[3];
-                if (v % m2 == 0) r2[n2++] = (uint32_t)x;
-                if (z + 1 == aff && t + 1 == p) aff = n2;      /* the affine lifts come first */
+            uint32_t m2 = m * p, r2[4096], n2 = 0, c[4], aff2 = 0;
+            for (int i = 0; i < 4; i++) c[i] = cb_mod(i, m2);
+            for (uint32_t z = 0; z < n; z++) {
+                for (uint32_t t = 0; t < p && n2 < 4096; t++) {
+                    uint64_t x = r[z] + (uint64_t)t * m, v = z < aff ? ((c[3] * x % m2 + c[2]) * x % m2 + c[1]) * x % m2 + c[0]
+                                                                     : ((c[0] * x % m2 + c[1]) * x % m2 + c[2]) * x % m2 + c[3];
+                    if (v % m2 == 0) r2[n2++] = (uint32_t)x;
+                }
+                if (z < aff) aff2 = n2;        /* the affine lifts come first; aff holds until every root is lifted */
             }
-            memcpy(r, r2, n2 * 4); n = n2; m = m2;
+            memcpy(r, r2, n2 * 4); n = n2; m = m2; aff = aff2;
             if (m < PSKIP) continue;
             uint8_t lg = (uint8_t)(SCALE * log2(p) * (p < PSKIP && m / p < PSKIP ? k + 1 : 1) + 0.5);
             for (uint32_t z = 0; z < n; z++) z < aff ? q_add(m, 1, m - r[z], lg) : q_add(m, r[z] ? m - r[z] : 0, 1, lg);
@@ -980,7 +986,7 @@ static double est_maxbits(uint64_t q, uint64_t r) {
 /* the special-q of [q0, q1): primes with their affine roots */
 static uint64_t *SQ, *SQR; static size_t NSQ, CAPSQ;
 static void sq_add(uint64_t q, uint64_t r) {
-    if (NSQ == CAPSQ) { CAPSQ = CAPSQ ? 2 * CAPSQ : 1024; SQ = realloc(SQ, CAPSQ * 8); SQR = realloc(SQR, CAPSQ * 8); if (!SQ || !SQR) die("out of memory"); }
+    if (NSQ == CAPSQ) { CAPSQ = CAPSQ ? 2 * CAPSQ : 1024; SQ = xrealloc(SQ, CAPSQ * 8); SQR = xrealloc(SQR, CAPSQ * 8); }
     SQ[NSQ] = q; SQR[NSQ] = r; NSQ++;
 }
 static void special_q(uint64_t q0, uint64_t q1) {
@@ -1009,6 +1015,7 @@ static volatile sig_atomic_t STOP_SLICE;     /* SIGUSR1 (server mode): end the s
 static void on_usr1(int s) { (void)s; STOP_SLICE = 1; }
 
 static void run_range(uint64_t q0, uint64_t q1, long nsample, unsigned long seed) {
+    if (q0 < 3 && q1 > q0) die("special-q below 3");     /* q odd: survivor() divides by it with Hensel's exact division */
     double c0 = cpu_now();
     NSQ = 0;
     long r0 = NREL;
@@ -1143,7 +1150,7 @@ int main(int argc, char **argv) {
         else return usage();
     }
     if (!poly || parse_poly(poly)) die("bad -poly");
-    if (LIM < 2 || LIM >= (1ULL << 32) || LPB < 2 || LPB > 63 || MFB < 0 || MFB > 62 || LOGN < 16 || LOGN > 30 || !(SKEW > 0))
+    if (LIM < 2 || LIM >= (1ULL << 31) || LPB < 2 || LPB > 63 || MFB < 0 || MFB > 62 || LOGN < 16 || LOGN > 30 || !(SKEW > 0))
         die("parameters out of range");
     LIM_SQ = LIM * LIM >= (1ULL << LPB);
     if (rootsf) fb_read(rootsf, LIM); else fb_compute(LIM);
@@ -1158,9 +1165,9 @@ int main(int argc, char **argv) {
         uint64_t qt = server ? (LIM > 3 ? LIM : 3) : (q1 > 3 ? q1 - 1 : 3);
         double mb = 0;
         uint32_t rr[4];
-        for (int t = 0, k = 0; t < 400 && k < 4; t++) {
+        for (int t = 0, k = 0; t < 400 && k < 4 && (uint64_t)t + 3 <= qt; t++) {     /* qq >= 3, no wrap */
             uint64_t qq = qt - t;
-            if (qq < 3 || !isprime64(qq)) continue;
+            if (!isprime64(qq)) continue;
             int n = roots_mod((uint32_t)qq, rr);
             for (int i = 0; i < n; i++) if (rr[i] < qq) { double b = est_maxbits(qq, rr[i]); if (b > mb) mb = b; k++; }
         }
@@ -1183,6 +1190,7 @@ int main(int argc, char **argv) {
             run_range(a, b, 0, 0);
             fputs("# done\n", OUT);
             fflush(OUT);
+            STOP_SLICE = 0;     /* a stop ends one slice */
         }
     }
     if (fflush(OUT) || (OUT != stdout && fclose(OUT))) { perror("sieve: output"); return 1; }

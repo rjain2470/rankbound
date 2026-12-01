@@ -4,7 +4,7 @@
 4-descent limit); no Cassels-Tate step when S is the rank lower bound or past the time limit; the reduction modulo squares and the
 fake-prime qfsolve; the route (rankbound()).  The verifier's checks of the section are test_verify_selmer.py's."""
 import dataclasses, json, os, shutil, tempfile, unittest
-from rankbound import ctp, curve as cv, rankbound, selmer, witness
+from rankbound import ctp, curve as cv, messages, rankbound, selmer, witness
 from rankbound.check import run_gp
 from helpers import TESTS
 
@@ -151,7 +151,7 @@ class TestRoute(unittest.TestCase):
 
     def test_route(self):
         res = rankbound(E571, r=0, compute=True, workdir=os.path.join(self.tmp, 'a'))
-        self.assertEqual((res.method, res.rank_bound, res.checked, res.proved_equal), (selmer.METHOD, 0, True, True))
+        self.assertEqual((res.method, res.rank_bound, res.checked, res.proved_equal), (messages.METHODS['selmer'], 0, True, True))
         c = witness.read(res.witness)
         self.assertEqual((c['claims']['S'], c['claims']['S_ctp'], c['cassels_tate']['rank']), (2, 0, 2))
         from rankbound import runtime
@@ -186,3 +186,42 @@ class TestGate(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestStepContent(unittest.TestCase):
+    """A quartic with content p: only the roots of g/p mod p are tried, so a large p does not enumerate Z/p."""
+
+    def brute(self, g, p):
+        moves = []
+        for r in list(range(p)) + [None]:
+            h = ctp.qsub(g, [[p, r], [0, 1]] if r is not None else [[1, 0], [0, p]])
+            c = 0
+            for x in h:
+                c = __import__('math').gcd(c, x)
+            v = 0
+            while c and c % p == 0:
+                c //= p
+                v += 1
+            if v >= 4:
+                return [x // p ** 4 for x in h]
+            if v >= 2:
+                moves.append([x // (p * p) for x in h])
+        for h in moves:
+            r = ctp._step(h, p, 2)
+            if r is not None:
+                return r
+        return None
+
+    def test_small_primes(self):
+        import random
+        rng = random.Random(7)
+        for p in (2, 3, 5, 7):
+            for _ in range(300):
+                g = [p * rng.randrange(-p ** 3, p ** 3) for _ in range(5)]
+                if any(g) and not all(x % (p * p) == 0 for x in g):
+                    self.assertEqual(ctp._step(g, p, 3), self.brute(g, p), (g, p))
+
+    def test_large_prime(self):
+        p = 1000000007
+        g = [p * c for c in (3, 1, 4, 1, 5)]
+        ctp._step(g, p, 3)          # MemoryError before (list(range(p)))

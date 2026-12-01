@@ -230,13 +230,14 @@ class TestCheckerSpent(unittest.TestCase):
 
 class TestEstimate(unittest.TestCase):
     def test_846(self):
-        """#846's estimate is near the CPU its sieve took at 64 cores (1.23 core-hours to its check, slices sized by
-        the cores; before, 0.62 was estimated), and the default request budget, max(3 x the estimate, 1 core-hour),
-        is twice what the whole run spent, the checker included (1.60), so it never relies on the run's first check."""
+        """#846's sieve estimate is near the CPU its sieve took at 64 cores (1.23 core-hours to its check, slices
+        sized by the cores; #846 sieves 2.1x its model, above the median 1.4), and the default request budget,
+        max(3 x the estimate with its checks, 1 core-hour), is twice what the whole run spent, the checker included
+        (1.60), so it never relies on the run's first check."""
         h = jobs.sieve_estimate(PRM846)
-        self.assertTrue(0.75 * 1.227 <= h <= 1.5 * 1.227, h)
+        self.assertTrue(0.65 * 1.227 <= h <= 1.5 * 1.227, h)
         st = runtime.RunStore(tmpdir(self))
-        self.assertGreaterEqual(st.set_budget(h), 2 * 1.598)
+        self.assertGreaterEqual(st.set_budget(jobs.estimate(PRM846, 64)['total']), 2 * 1.598)
 
 
 class TestCheckNeed(unittest.TestCase):

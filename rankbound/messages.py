@@ -69,7 +69,8 @@ MESSAGES = {
     'list': '{n} curves, estimated {core_hours} in all.{skipped}',
     'list_failed': 'Curve {name} failed. {reason}',
     # ---- bound --estimate
-    'est_sieve': '{name} has no rational 2-torsion. Sieving for relations should take {about}{wall}.',
+    'est_sieve': '{name} has no rational 2-torsion. Sieving for relations should take {about}{all}.',
+    'est_all': ', and the run, with {checks} of checks, about {total} in all, {wall} on {cores}',
     'est_uncond': "An unconditional bound for {name} needs Minkowski's bound {B}. This should take about {time} on "
                   '{cores}.',
     'est_uncond_far': "An unconditional bound for {name} needs Minkowski's bound {B}. This should take about {time} on "
@@ -83,6 +84,8 @@ MESSAGES = {
     'no_points': 'The file {file} given with --points has no points. Give one "x y" per line, or leave it out.',
     'one_curve': '{option} works with one curve only.',
     'ids_empty': '--ids is empty. Leave it out to run the whole list.',
+    'ids_empty_unpack': '--ids is empty. Leave it out to unpack the whole bundle.',
+    'ids_blank': '--ids {ids!r} contains an empty id.',
     'no_read': 'The file {file} given with {option} cannot be read ({reason}).',
     'est_takes': '--estimate only estimates the cost, so it takes no {option}.',
     'shard_takes': '--shard only sieves, so it takes no {option}.',
@@ -146,7 +149,7 @@ MESSAGES = {
     'cyclic': 'rankbound cannot prove the rank of this curve from points because its cubic field is cyclic. Give '
               'the rank with --r instead. It will be cited, not proved.',
     'chars_high': 'The characters show a larger class group than the relations allow. Please report this.',
-    # ---- status (the table's last column: STATUS)
+    # ---- status (the table's last column: STATES)
     'status_head': '{:<24} {:>12} {:>12} {:>10} {:>12}   {}',
     # ---- the stopping rules (a pending check, a check no run can do, the request budget)
     'pending_check': 'The check left from the last run runs first, on the same {n:,} relations.',
@@ -161,7 +164,7 @@ MESSAGES = {
 METHODS = {'descent': '2-isogeny descent', 'selmer': '2-Selmer group', 'parity': '2-Selmer group and the root number',
            'ct': 'Cassels-Tate pairing'}
 HYP = {True: 'assuming the GRH', False: 'unconditional'}
-STATUS = ('not started', 'sieving', 'solving', 'finished', 'finished and checked')
+RESULT_HYP = {True: 'assuming the GRH', False: 'unconditionally'}     # ending a result's line
 
 # The name of the work-folder option in messages: the CLI's --dir, or the API's workdir= (set by runner.bound).
 FOLDER_WORD = contextvars.ContextVar('rankbound_folder_word', default='--dir')
@@ -252,6 +255,18 @@ def rank_text(S, lower, proved):
     return 'Rank %d' % S if S == 0 or (proved and lower == S) else 'Rank at most %d' % S
 
 
+def rank_of(res):
+    """rank_text of a Result."""
+    return rank_text(res.rank_bound, res.rank_lower_bound, res.r_proved)
+
+
+def result_words(res):
+    """The words of a result's line (end, done_before) for a Result or a run.json record: rank, hyp, path, checked."""
+    get = res.get if isinstance(res, dict) else lambda k: getattr(res, 'grh' if k == 'GRH' else k)
+    return dict(rank=rank_text(get('rank_bound'), get('rank_lower_bound'), get('r_proved')),
+                hyp=RESULT_HYP[bool(get('GRH'))], path=shown(get('witness')), checked=' (checked)' if get('checked') else '')
+
+
 MESSAGES.update({
     # ---- a Cassels-Tate pairing of the 2-isogeny descent left out, and why (run.log; descent.ct_allowance)
     'ct_skip': "The Cassels-Tate pairing on {curve} was not computed: {why}",
@@ -269,13 +284,16 @@ MESSAGES.update({
                   'Use a new --dir (the old folder is left as it is).',
     'witness_missing': 'The witness {path} is missing, so the bound is proved again.',
     'witness_changed': 'The witness {path} has changed since it was checked, so it is checked again.',
+    'bound_as_written': 'The witness is written with its lists unpacked, which proves rank <= {S} in place of {old}.',
     # ---- estimates (an unknown time is not mentioned, and never counted as 0)
     'est_descent_unknown': '{name} has rational 2-torsion, so a 2-isogeny descent bounds its rank.',
     'list_unknown': '{n} curves: {known} estimated at {core_hours} in all.{skipped}',
     'list_none': '{n} curves.{skipped}',
 })
-# the status of a witness not yet checked, and of the final stops
-STATES = {'pending': 'witness not yet checked', 'too_long': 'needs a longer run', 'budget': 'budget spent'}
+# the status of a finished run, a witness not yet checked, the final stops; any other state is shown as it is
+STATES = {'finished': 'finished', 'checked': 'finished and checked', 'rejected': 'witness rejected by the checker',
+          'pending': 'witness not yet checked', 'too_long': 'needs a longer run', 'budget': 'budget spent',
+          'damaged': 'run.json is damaged'}
 
 # a stop by a signal; a final stop's sieve; a work folder shared by requests that differ only in r or its points
 MESSAGES.update({

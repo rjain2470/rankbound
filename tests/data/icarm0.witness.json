@@ -1,0 +1,101 @@
+{
+ "name": "icarm0",
+ "curve": {
+  "ainvs": [
+   "0",
+   "-1",
+   "1",
+   "0",
+   "0"
+  ],
+  "minimal_model": [
+   "0",
+   "-1",
+   "1",
+   "0",
+   "0"
+  ],
+  "bad_primes": [
+   "11"
+  ]
+ },
+ "statement": "Assuming the GRH, we have that rank E(Q) <= 0.",
+ "torsion": [
+  5
+ ],
+ "hypothesis": "GRH",
+ "rank_lower_bound": {
+  "r": 0,
+  "points": [],
+  "primes": []
+ },
+ "field": {
+  "poly": [
+   "2",
+   "0",
+   "-2",
+   "1"
+  ],
+  "dK": "-44",
+  "bound": {
+   "type": "BDF",
+   "B": 7,
+   "ns": 1
+  }
+ },
+ "weierstrass": [
+  "16",
+  "0",
+  "-4",
+  "1"
+ ],
+ "theta": [
+  "0",
+  "2",
+  "0"
+ ],
+ "s_primes": [
+  "2"
+ ],
+ "s_columns": [],
+ "s_dropped": [
+  [
+   11,
+   1
+  ]
+ ],
+ "local": {
+  "u": 1,
+  "n": 0,
+  "inf": [],
+  "p": {}
+ },
+ "characters": {
+  "real": [],
+  "primes": []
+ },
+ "claims": {
+  "G": 0,
+  "dimV": 1,
+  "k": 0,
+  "U": 3,
+  "v": 0,
+  "dim_sel_cap_V": 0,
+  "S_bk": 0,
+  "S": 0,
+  "w": 1
+ },
+ "created": "2026-11-30",
+ "relations": [
+  "f:2",
+  "-2778,541:2,d,d,67,67,201b"
+ ],
+ "ops": [],
+ "pivots": [
+  0,
+  1
+ ],
+ "elements": [],
+ "cassels_tate": null,
+ "format": "rankbound-selmer-witness-4"
+}

@@ -1,5 +1,5 @@
 """The sieve (sieve.py, sieve.c): a failed slice, the table and the trial (the siever faked), the band-only supply, a
-slice's file, field.gp's skewed size; the siever's roots of F mod p against sieve.roots, every relation of a run
+slice's file, field.gp's skewed size; the siever's roots of F mod p against helpers.roots, every relation of a run
 rechecked (F(a, b) = +-the product of its primes, each prime and below 2^lpb, gcd(a, b) = 1, b > 0, a special-q of the
 range among them), the siever's interface on a state folder; the job's rules, folder and runs (below)."""
 import glob, gzip, itertools, json, math, os, random, shutil, signal, subprocess, sys, tempfile, time, unittest
@@ -9,7 +9,7 @@ from rankbound.selmer import Job
 from rankbound.sieve import State
 from rankbound import arith, curve as cv, field, linalg, machine, runtime, sieve, witness
 from rankbound.check import parity_bound
-from helpers import SRC, bare_solver, run_route
+from helpers import SRC, bare_solver, roots, run_route
 jobs = sieve
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -53,8 +53,8 @@ class TestTable(unittest.TestCase):
 
     def test_table(self):
         """Inside the table (log10 |d_K| up to 80, log2 skew <= 30): lpb = ceil(log2 GB) + 2, at least LPB_MIN, the
-        table's N, no trial sieve; with trial=True, outside the table, and after a dried-up sieve (lpb_min): the
-        trial, which tries N_TRIAL at its lpb."""
+        table's N, one timing there and no trial over lpb and N; with trial=True, outside the table, and after a
+        dried-up sieve (lpb_min): the trial, which tries N_TRIAL at its lpb."""
         F = self.F
         tried, rate = self.fake()
         real, sieve.Trial.rate = sieve.Trial.rate, rate
@@ -62,10 +62,12 @@ class TestTable(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 prm = sieve.tune(d, F)
             self.assertEqual((prm['lpb0'], prm['N'], list(prm['polys']), prm['trial']['table']), (16, 21, ['F'], True))
-            self.assertEqual(tried, [])
+            self.assertEqual(tried, [(16, 21)])
+            del tried[:]
             with tempfile.TemporaryDirectory() as d:        # a small field: lpb LPB_MIN, above ceil(log2 GB) + 2
                 prm = sieve.tune(d, dict(F, GB=1500, log2_dK=20 / math.log10(2)))
-            self.assertEqual((prm['lpb0'], prm['N'], prm['trial']['table'], tried), (sieve.LPB_MIN, 17, True, []))
+            self.assertEqual((prm['lpb0'], prm['N'], prm['trial']['table'], tried),
+                             (sieve.LPB_MIN, 17, True, [(sieve.LPB_MIN, 17)]))
             for G, kw in ((F, {'trial': True}), (dict(F, log2_dK=81 / math.log10(2)), {}),
                           (dict(F, log2_skew=31.0), {}), (F, {'lpb_min': 18})):
                 del tried[:]
@@ -152,7 +154,7 @@ class TestRoots(unittest.TestCase):
                     if l[0] != '#':
                         p, rs = l.split(':')
                         got[int(p)] = sorted(int(x) for x in rs.split(','))
-                want = {p: sorted(sieve.roots(f, p)) for p in arith.primes(2, 3001)}
+                want = {p: sorted(roots(f, p)) for p in arith.primes(2, 3001)}
                 self.assertEqual(got, {p: r for p, r in want.items() if r}, f)
 
 
@@ -162,7 +164,7 @@ class TestRelations(unittest.TestCase):
             with tempfile.TemporaryDirectory() as d:
                 pp = write_poly(d, f, 2)
                 prm = {'lim0': 2 ** lpb, 'lpb0': lpb, 'mfb0': lpb, 'N': 2 * I - 1, 'q0': q0}
-                _, fb0, _ = sieve.LSieve().prepare(d, prm, 'F')
+                _, fb0 = sieve.LSieve.prepare(d, prm, 'F')
                 r = subprocess.run(sieve.cmd(pp, fb0[:-3], prm) + ['-q0', str(q0), '-q1', str(q0 + 60)],
                                    capture_output=True, text=True, check=True)
                 n = 0
@@ -189,7 +191,7 @@ class TestInterface(unittest.TestCase):
             prm = {'lim0': 2 ** 14, 'lpb0': 14, 'mfb0': 14, 'N': 19, 'q0': 8192}
             sv = sieve.LSieve()
             try:
-                pp, fb0, _ = sv.prepare(d, prm, 'F')
+                pp, fb0 = sv.prepare(d, prm, 'F')
                 with gzip.open(fb0, 'rt') as g:            # makefb's format, for the free relations
                     self.assertTrue(any(l.startswith('2: ') for l in g))
                 running = [sv.start_slice(d, prm, 'F', 8192, 8250), sv.start_slice(d, prm, 'F', 8250, 8300)]
@@ -198,7 +200,7 @@ class TestInterface(unittest.TestCase):
                 for s in running:
                     self.assertEqual(s.poll(), 0)
                     g = sieve.stats_of(''.join(l for l in s.lines() if l[0] == '#'))
-                    rels = list(sieve.relations(s.lines()))
+                    rels = [linalg.parse_line(':'.join(l.split(':', 2)[:2])) for l in s.lines() if l[0] != '#']
                     self.assertEqual(g['reports'], len(rels)); self.assertGreater(len(rels), 100)
                     s.release()
                 s = sv.start_slice(d, prm, 'F', 8300, 8320)       # a process sieves slice after slice
@@ -1370,7 +1372,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(list(raw), ['name', 'curve', 'statement', 'torsion', 'hypothesis', 'field', 'weierstrass', 'theta',
                                      's_primes', 's_columns', 's_dropped', 'local', 'characters', 'claims', 'created',
                                      'relations', 'ops', 'pivots', 'pivots_s', 'elements', 'cassels_tate', 'format'])
-        c0 = witness.decode(raw)          # format 6's lists (format 5's packing) as the prover holds them (ops_s: the same as ops)
+        c0 = witness.decode(raw)          # format 6's lists as the prover holds them (ops_s: the same as ops)
         self.assertEqual((c0['torsion'], c0['hypothesis'], c0['format']), ([], 'GRH', 'rankbound-selmer-witness-6'))
         self.assertFalse(any('certificate' in k for k in vf.load(wit)))
         cl = c0['claims']

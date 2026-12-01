@@ -3,13 +3,13 @@
 A row's labels are exact for primes not dividing lc(F); field.py checks the others, and the checker recomputes every
 row.
 """
-import array, gzip, hashlib, itertools, json, logging, os, shutil, signal, tempfile
+import array, contextlib, gzip, hashlib, itertools, json, logging, os, shutil, signal, tempfile
 from collections import namedtuple
 from dataclasses import dataclass
 from typing import Optional
 from . import machine, runtime
 from .runtime import read_json, write_json
-from .arith import is_prime
+from .arith import is_prime, peval, roots_mod
 
 ENGINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'f2elim')     # built by `make build`
 KERNEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'f2kernel')
@@ -468,7 +468,8 @@ def seen_key(a, b):
 
 class Matrix:
     pad = 0                     # the least column count of the header (ncols)
-    maxp = 0                    # the largest prime of any relation; the characters lie above it
+    maxp = 0                    # the largest prime below CHAR_TOP of any relation; the characters lie above it
+    above = frozenset()         # the relations' primes from CHAR_TOP on, which the characters skip
 
     def __init__(self, F, small, folder=None):
         """Start a matrix with small labels small; rows and lines are kept in temporary files in folder."""
@@ -497,7 +498,9 @@ class Matrix:
         if not self.seen.add(a, b, len(self.rows)):
             return False
         if primes:
-            self.maxp = max(self.maxp, max(primes))
+            self.maxp = max([self.maxp] + [p for p in primes if p < CHAR_TOP])
+            if max(primes) >= CHAR_TOP:
+                self.above = self.above | {p for p in primes if p >= CHAR_TOP}
         self._add(relation_labels(a, b, primes, self.J), line.strip(), a, b)
         return True
 
@@ -513,14 +516,16 @@ class Matrix:
     def write(self, path):
         """Write the matrix to path for f2elim; a second write to the same path appends the new rows."""
         w = self.written
-        if w and w[0] == path and len(self.rows) >= w[1] and _size_time(path) == w[2]:
-            f, start, tmp = open(path, 'r+b'), w[1], None
-            f.seek(0, 2)
-        else:
-            tmp = path + '.%d.tmp' % os.getpid()
-            f, start = open(tmp, 'wb'), 0
-            f.write(bytes(8))
-        with f:
+        append = w and w[0] == path and len(self.rows) >= w[1] and _size_time(path) == w[2]
+        # f2elim's input, rebuilt when lost: renamed into place, not fsynced
+        with (contextlib.nullcontext(path) if append else runtime.atomic_path(path, durable=False)) as p, \
+                open(p, 'r+b' if append else 'wb') as f:
+            if append:
+                start = w[1]
+                f.seek(0, 2)
+            else:
+                start = 0
+                f.write(bytes(8))
             if isinstance(self.rows, (Rows, FileRows)):
                 self.rows.tofile(f, start)
             else:
@@ -529,8 +534,6 @@ class Matrix:
                     array.array('I', r).tofile(f)
             f.seek(0)
             array.array('I', [len(self.rows), ncols(self)]).tofile(f)
-        if tmp is not None:
-            os.replace(tmp, path)
         self.written = (path, len(self.rows), _size_time(path))
 
 
@@ -565,11 +568,7 @@ PROGRESS = 300          # seconds between f2elim's progress lines
 
 
 def sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, 'rb') as f:
-        for chunk in iter(lambda: f.read(1 << 24), b''):
-            h.update(chunk)
-    return h.hexdigest()
+    return runtime.sha256_file(path)[0]
 
 
 def rss(pids):
@@ -630,6 +629,8 @@ def _parse(stdout):
     purge, res, mb = {}, {}, None
     for l in stdout.splitlines():
         t = l.split()
+        if not t:
+            continue
         kv = {t[i]: t[i + 1] for i in range(1, len(t) - 1, 2)}
         if t[0] == 'purge':
             purge = {k: float(v) for k, v in kv.items()}
@@ -658,6 +659,24 @@ def run_engine(args, budget=None, deadline=False, dense_s=None, env=None, engine
     return rc, out, ''.join(err.splitlines(True)[-40:])
 
 
+def _args(inp, ns, target, out, dense=1000, gate=0, keep=-1, threads=1, dense_max=0, progress=None, more=()):
+    """Return f2elim's arguments, as in its usage line; more: the optional WORDS, CHARS, HELD."""
+    return [inp, str(ns), str(target), out, str(dense), str(WMAX), str(int(gate)), str(keep), str(max(1, threads)),
+            str(dense_max), str(PROGRESS if progress is None else progress)] + [str(x) for x in more]
+
+
+def _require(*programs):
+    """Raise unless the native programs (default f2elim) are built."""
+    for e in programs or (ENGINE,):
+        if not os.path.exists(e):
+            raise RuntimeError('%s is not built. Run `make build` in the rankbound folder.' % os.path.basename(e))
+
+
+def last_line(err, default=''):
+    """Return the last non-empty line of a program's stderr, or default."""
+    return next((l.strip() for l in reversed(err.splitlines()) if l.strip()), default)
+
+
 def solve(M, work, target, gate=False, keep=1000, dense=1000, threads=1, dense_max=None, log=None, progress=None,
           others=(), name='elim', budget=None, chars=(), dense_s=None, dense_cap_mb=None):
     """Run f2elim on M and return a SolveResult, with the files work/NAME.ops, .piv, .vs and .json.
@@ -665,8 +684,7 @@ def solve(M, work, target, gate=False, keep=1000, dense=1000, threads=1, dense_m
     The dense phase works in blocks from temporary files when the matrix does not fit in dense_max. With a target and no
     characters, f2elim first tries the rows of a structural matching, a smaller witness if it reaches the target.
     """
-    if not os.path.exists(ENGINE):
-        raise RuntimeError('f2elim is not built. Run `make build` in the rankbound folder.')
+    _require()
     os.makedirs(work, exist_ok=True)
     inp = os.path.join(work, 'matrix.bin')
     M.write(inp)
@@ -702,45 +720,43 @@ def solve(M, work, target, gate=False, keep=1000, dense=1000, threads=1, dense_m
         # Remove the record while f2elim runs; restore it if f2elim ends without a result and the old files remain.
         old = None
         if os.path.exists(rec):
-            with open(rec) as f:
+            with open(rec, 'rb') as f:
                 old = f.read()
             os.remove(rec)
         before = _stamp(out)
-        if dense_max is None:
-            dense_max = dense_limit(rss([os.getpid()] + list(others)))
-        log = log or logging.getLogger('rankbound').info
-        rc, stdout, err = run_engine([inp, str(M.ns), str(t), out, str(dense), str(WMAX), str(int(gate)), str(keep),
-                                      str(max(1, threads)), str(dense_max), str(PROGRESS if progress is None else progress), '0', cf, hf],
-                                     budget, True, dense_s,
-                                     env={'F2ELIM_DENSE_MB': '%g' % dense_cap_mb} if dense_cap_mb else None)
-        if rc == 4:
-            late = next((float(l.split()[2]) for l in stdout.splitlines() if l.startswith('late ')), 0.0)
-            rc = 0
-        killed = rc == -signal.SIGKILL
-        too_dense = rc == 3 or killed
-        if killed:
-            log('The elimination ran out of memory and was stopped; no bound from this check.')
-        if rc and not too_dense:
-            raise RuntimeError('The elimination failed: %s' % next(
-                (l.strip() for l in reversed(err.splitlines()) if l.strip()), 'exit %d' % rc))
-        _, res, _ = _parse(stdout)
-        if res and not _files_ok(out, res, vs_words(len(held), M.ns)):
-            raise RuntimeError("The elimination's output is inconsistent. Please report it.")
-        if res:
-            # Keep what a caller added to the replaced record, and the matrix's size (for Matrix.pad on resume).
-            extra = {}
-            if old is not None:
-                try:
-                    extra = {k: v for k, v in json.loads(old).items()
-                             if k not in ('key', 'stdout', 'nrows', 'ncols', 'digests')}
-                except ValueError:
-                    pass
-            write_json(rec, dict(extra, key=key, stdout=stdout, nrows=len(M.rows), ncols=ncols(M),
-                                 digests=_digests(out, ('.ops', '.piv', '.vs'))), None)
-        elif old is not None and before is not None and _stamp(out) == before:
-            with open(rec + '.tmp', 'w') as f:
-                f.write(old)
-            os.replace(rec + '.tmp', rec)
+        try:
+            if dense_max is None:
+                dense_max = dense_limit(rss([os.getpid()] + list(others)))
+            log = log or logging.getLogger('rankbound').info
+            rc, stdout, err = run_engine(_args(inp, M.ns, t, out, dense, gate, keep, threads, dense_max, progress,
+                                               (0, cf, hf)), budget, True, dense_s,
+                                         env={'F2ELIM_DENSE_MB': '%g' % dense_cap_mb} if dense_cap_mb else None)
+            if rc == 4:
+                late = next((float(l.split()[2]) for l in stdout.splitlines() if l.startswith('late ')), 0.0)
+                rc = 0
+            killed = rc == -signal.SIGKILL
+            too_dense = rc == 3 or killed
+            if killed:
+                log('The elimination ran out of memory and was stopped; no bound from this check.')
+            if rc and not too_dense:
+                raise RuntimeError('The elimination failed: %s' % last_line(err, 'exit %d' % rc))
+            _, res, _ = _parse(stdout)
+            if res and not _files_ok(out, res, vs_words(len(held), M.ns)):
+                raise RuntimeError("The elimination's output is inconsistent. Please report it.")
+            if res:
+                # Keep what a caller added to the replaced record, and the matrix's size (for Matrix.pad on resume).
+                extra = {}
+                if old is not None:
+                    try:
+                        extra = {k: v for k, v in json.loads(old).items()
+                                 if k not in ('key', 'stdout', 'nrows', 'ncols', 'digests')}
+                    except ValueError:
+                        pass
+                write_json(rec, dict(extra, key=key, stdout=stdout, nrows=len(M.rows), ncols=ncols(M),
+                                     digests=_digests(out, ('.ops', '.piv', '.vs'))), None)
+        finally:                            # also on an exception (budget, time limit, SIGTERM)
+            if old is not None and not os.path.exists(rec) and before is not None and _stamp(out) == before:
+                runtime.write_bytes(rec, old)
     purge, res, mb = _parse(stdout)
     est = next((float(l.split()[-1]) for l in stdout.splitlines() if l.startswith('dense ') and ' s ' in l), None)
     bw = next((int(l.split()[2]) for l in stdout.splitlines() if l.startswith('blocks words ')), None)
@@ -759,98 +775,42 @@ def purge_excess(M, work, target):
     A negative excess means the bound cannot reach the target unless the surviving large columns are dependent; it
     decides only when to eliminate.
     """
-    if not os.path.exists(ENGINE):
-        raise RuntimeError('f2elim is not built. Run `make build` in the rankbound folder.')
+    _require()
     os.makedirs(work, exist_ok=True)
     inp = os.path.join(work, 'matrix.bin')
     M.write(inp)
-    rc, stdout, err = run_engine([inp, str(M.ns), '-1', os.path.join(work, 'purge'), '1000', str(WMAX), '1', '-1', '1',
-                                  '0', str(PROGRESS)])
+    rc, stdout, err = run_engine(_args(inp, M.ns, -1, os.path.join(work, 'purge'), gate=1))
     purge, _, _ = _parse(stdout)
     if rc or 'excess' not in purge:
-        raise RuntimeError('The purge failed: %s' % next((l.strip() for l in reversed(err.splitlines()) if l.strip()),
-                                                          'exit %d' % rc))
+        raise RuntimeError('The purge failed: %s' % last_line(err, 'exit %d' % rc))
     return int(purge['excess']) + (target if target is not None and target > 0 else 0)
 
 
 # ---------- the characters' lower bound
 
-def _pmulmod(a, b, f, q):
-    """Return a b mod (f, q), low to high, f monic of degree 3."""
-    r = [0] * 5
-    for i, x in enumerate(a):
-        if x:
-            for j, y in enumerate(b):
-                r[i + j] += x * y
-    for k in (4, 3):
-        c = r[k] % q
-        if c:
-            for t in range(3):
-                r[k - 3 + t] -= c * f[t]
-    return [x % q for x in r[:3]]
-
-
-def _ppowmod(a, e, f, q):
-    out = [1, 0, 0]
-    while e:
-        if e & 1:
-            out = _pmulmod(out, a, f, q)
-        a = _pmulmod(a, a, f, q)
-        e >>= 1
-    return out
-
-
-def _pgcd(a, b, q):
-    """Return the monic gcd of a and b mod q (low to high)."""
-    def trim(p):
-        p = [x % q for x in p]
-        while len(p) > 1 and not p[-1]:
-            p.pop()
-        return p
-    a, b = trim(a), trim(b)
-    while b != [0]:
-        lb = pow(b[-1], -1, q)
-        while len(a) >= len(b) and a != [0]:
-            c, d = a[-1] * lb % q, len(a) - len(b)
-            for i in range(len(b)):
-                a[d + i] = (a[d + i] - c * b[i]) % q
-            a = trim(a)
-        a, b = b, a
-    return [x * pow(a[-1], -1, q) % q for x in a]
-
-
 def cubic_root(poly, q):
-    """Return a root of F(x, 1) mod the odd prime q not dividing c3, or None; the root is checked."""
-    inv = pow(poly[3] % q, -1, q)
-    f = [c * inv % q for c in poly[:3]]
-    xq = _ppowmod([0, 1, 0], q, f, q)
-    g = _pgcd(f + [1], [xq[0], xq[1] - 1, xq[2]], q)
-    t = 0
-    while len(g) > 2 and t < 200:
-        h = _ppowmod([t, 1, 0], (q - 1) // 2, f, q)
-        d = _pgcd(g, [h[0] - 1, h[1], h[2]], q)
-        if 1 < len(d) < len(g):
-            g = d
-        t += 1
-    if len(g) != 2:
-        return None
-    r = -g[0] % q
-    if sum(c * pow(r, i, q) for i, c in enumerate(poly)) % q:
+    """Return the least root of F(x, 1) mod the odd prime q not dividing c3, or None; the root is checked."""
+    r = next(iter(roots_mod(list(poly), q)), None)
+    if r is not None and peval(poly, r, q):
         raise RuntimeError('cubic_root: %d is not a root mod %d' % (r, q))
     return r
 
 
 CHARACTERS = 64         # quadratic characters (one word of f2elim)
+CHAR_TOP = 1 << 61      # characters lie above the relations' primes below this, and skip the others: below 2^62
+                        # (f2elim) and 2^64 (the checker)
 
 
-def characters(poly, qmin, k=CHARACTERS):
-    """Return k degree-1 primes (q, r) of K with q > qmin, for quadratic characters.
+def characters(poly, qmin, k=CHARACTERS, skip=()):
+    """Return k degree-1 primes (q, r) of K with q > qmin, not in skip, for quadratic characters.
 
-    q must exceed every prime of every relation, so no relation's element lies in (q, alpha - r).
+    No q may divide a relation's norm: q exceeds the relations' primes below CHAR_TOP and skips the rest.
     """
     out, q = [], qmin + 1 + (qmin % 2)
     while len(out) < k:
-        if is_prime(q) and poly[3] % q:
+        if q >= 1 << 62:
+            raise RuntimeError('characters: no prime below 2^62 above %d' % qmin)
+        if is_prime(q) and poly[3] % q and q not in skip:
             r = cubic_root(poly, q)
             if r is not None:
                 out.append((q, r))
@@ -872,8 +832,7 @@ def eliminate(rows, ncols, nsmall, threads=1, dense=1000, bits=None, keep=-1):
     Columns below nsmall are small. Without a trim (the default) dim V is exact. Every small column enters the dense
     phase, so callers number only the small columns they use.
     """
-    if not os.path.exists(ENGINE):
-        raise RuntimeError('f2elim is not built. Run `make build` in the rankbound folder.')
+    _require()
     if not rows:
         return Elim(0, 0, [], [])
     words = _words(bits)
@@ -881,11 +840,11 @@ def eliminate(rows, ncols, nsmall, threads=1, dense=1000, bits=None, keep=-1):
     try:
         inp, out = os.path.join(work, 'matrix.bin'), os.path.join(work, 'elim')
         _matrix(inp, rows, ncols, bits)
-        rc, stdout, err = run_engine([inp, str(nsmall), '0', out, str(dense), str(WMAX), '0', str(keep), str(max(1, threads)),
-                                      str(dense_limit(rss([os.getpid()]))), str(PROGRESS)] + (['%d' % words] if words else []))
+        rc, stdout, err = run_engine(_args(inp, nsmall, 0, out, dense, keep=keep, threads=threads,
+                                           dense_max=dense_limit(rss([os.getpid()])), more=[words] if words else ()))
         if rc:
-            raise RuntimeError('The elimination failed (exit %d%s): %s' % (rc, ', too dense' if rc == 3 else '', next(
-                (l.strip() for l in reversed(err.splitlines()) if l.strip()), '')))
+            raise RuntimeError('The elimination failed (exit %d%s): %s' % (rc, ', too dense' if rc == 3 else '',
+                                                                          last_line(err)))
         _, res, _ = _parse(stdout)
         if not res or not _files_ok(out, res, vs_words(0, nsmall)):
             raise RuntimeError("The elimination's output is inconsistent. Please report it.")
@@ -932,9 +891,7 @@ def kernel(rows, ncols, nsmall, threads=1, bits=None, keep=-1, seed=1, work=None
     The vectors are pool rows meant after the ops; elements_of maps them back. The small columns only keep rows from
     vanishing in the merge. With work, the files are kept so a stopped run resumes after the merge or f2kernel.
     """
-    for e in (ENGINE, KERNEL):
-        if not os.path.exists(e):
-            raise RuntimeError('%s is not built. Run `make build` in the rankbound folder.' % os.path.basename(e))
+    _require(ENGINE, KERNEL)
     tmp = work is None
     work = tempfile.mkdtemp(prefix='f2kernel') if tmp else work
     os.makedirs(work, exist_ok=True)
@@ -950,12 +907,10 @@ def kernel(rows, ncols, nsmall, threads=1, bits=None, keep=-1, seed=1, work=None
             return Kernel(array.array('I'), [], '')
         if d.get('key') != key or d.get('digests') != _digests(out, ('.ops', '.pool')) or None in d['digests'].values():
             d = {'key': key}
-            rc, stdout, err = run_engine([inp, str(nsmall), '0', out, '1000', str(WMAX), '0', str(keep),
-                                          str(max(1, threads)), '0', str(PROGRESS)] + (['%d' % words] if words else []),
+            rc, stdout, err = run_engine(_args(inp, nsmall, 0, out, keep=keep, threads=threads, more=[words] if words else ()),
                                          env={'F2ELIM_POOL': '1'})
-            if rc or not stdout.strip().splitlines()[-1].startswith('pool '):
-                raise RuntimeError('The kernel\'s elimination failed (exit %d): %s' % (rc, next(
-                    (l.strip() for l in reversed(err.splitlines()) if l.strip()), '')))
+            if rc or not stdout.strip() or not stdout.strip().splitlines()[-1].startswith('pool '):
+                raise RuntimeError("The kernel's elimination failed (exit %d): %s" % (rc, last_line(err)))
             d['pool'] = stdout
             d['digests'] = _digests(out, ('.ops', '.pool'))
             write_json(rec, d)
@@ -965,8 +920,7 @@ def kernel(rows, ncols, nsmall, threads=1, bits=None, keep=-1, seed=1, work=None
             rc, stdout, err = run_engine([out + '.pool', vf, str(min(KERNEL_THREADS, max(1, threads))), str(seed),
                                           str(PROGRESS)], engine=KERNEL)
             if rc:
-                raise RuntimeError('f2kernel failed (exit %d): %s' % (rc, next(
-                    (l.strip() for l in reversed(err.splitlines()) if l.strip()), '')))
+                raise RuntimeError('f2kernel failed (exit %d): %s' % (rc, last_line(err)))
             d[kk] = stdout.strip()
             d['vec%d' % seed] = _digests(vf, ('',))['']
             write_json(rec, d)
