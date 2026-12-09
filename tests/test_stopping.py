@@ -279,12 +279,15 @@ class TestBudget(FakeRun, unittest.TestCase):
         runtime.Meter.EVERY = 0.1
         self.addCleanup(setattr, runtime.Meter, 'EVERY', old)
         m = runtime.Meter(st, cpu=lambda: time.monotonic() * 3600)     # a CPU clock of 1 core-hour a second
-        time.sleep(0.35)
+        t0 = time.monotonic()
+        while st.spent()['core_hours'] <= 0.2 and time.monotonic() - t0 < 30:     # a busy machine delays the thread
+            time.sleep(0.02)
         mid = st.spent()
         m.close()
         end = st.spent()
-        self.assertTrue(0.2 < mid['core_hours'] < end['core_hours'] < 1.0 and (mid['runs'], end['runs']) == (0, 1),
-                        (mid, end))
+        el = time.monotonic() - t0
+        self.assertTrue(0.2 < mid['core_hours'] < end['core_hours'] < el + 0.5 and (mid['runs'], end['runs']) == (0, 1),
+                        (mid, end, el))
 
     def test_three_resumes(self):
         """The request budget spent across three resumes ends the third with 'budget' (STOP, with the budget): every
