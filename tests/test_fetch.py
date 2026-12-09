@@ -2,8 +2,9 @@
 is the concept's latest version, --record pins one; only the table, the bundle's index and the witness's byte range
 are downloaded, and the witness is the file `rankbound unpack` writes; a download cut short goes on from where it
 stopped.  Refused: a table without offsets (rankbound 3.0: unpack instead), a witness whose sha256 is not its entry's,
-an index entry (byte range, sha256) that is not the table's, a server that ignores ranges, a table that is not the
-record's (md5), an unknown id, no answer."""
+an index entry (byte range, sha256) that is not the table's, a sha256 that the clone's witnesses.tsv does not give, a
+server that ignores ranges, a table that is not the record's (md5), an unknown id, no answer.  Skipped where a loopback
+socket cannot be bound."""
 import contextlib, csv, hashlib, http.server, io, json, os, re, shutil, tempfile, threading, time, unittest
 from unittest import mock
 from rankbound import bundle, cli, fetch, runtime
@@ -99,8 +100,11 @@ def tsv(rows, cols=COLS):
 class TestFetch(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        try:
+            S = cls.S = Server()
+        except OSError as e:            # PermissionError too: a sandbox that forbids listening on 127.0.0.1
+            raise unittest.SkipTest('binding a loopback socket is not permitted here (%s)' % e)
         cls.d = tempfile.mkdtemp(prefix='rb_fetch')
-        S = cls.S = Server()
         threading.Thread(target=S.serve_forever, daemon=True).start()
         cls.b = os.path.join(cls.d, 'b.json.gz')
         bundle.write(cls.b, {'title': 'test'}, ES)
@@ -143,6 +147,9 @@ class TestFetch(unittest.TestCase):
         p = mock.patch.dict(os.environ, RANKBOUND_ZENODO_API=self.S.base)
         p.start()
         self.addCleanup(p.stop)
+        q = mock.patch.object(fetch, 'SHIPPED', os.path.join(self.d, 'absent.tsv'))   # the clone's table: other curves
+        q.start()
+        self.addCleanup(q.stop)
 
     def cli(self, *argv):
         handlers = list(runtime.LOG.handlers)
@@ -207,6 +214,30 @@ class TestFetch(unittest.TestCase):
             self.assertEqual((rc, out), (1, ''), (rec, k))
             self.assertRegex(err, msg)
         self.assertEqual(os.listdir(self.out), [])
+
+    def test_shipped(self):
+        """In a clone, the witness's sha256 must also be one that witnesses.tsv gives for the id (a curve that the clone's
+        table lacks, without that table, or from a record of another version, is fetched as before)."""
+        t = os.path.join(self.d, 'witnesses-%s.tsv' % self.id().rsplit('.', 1)[1])
+        with open(t, 'wb') as f:
+            f.write(tsv([{'name': 'icarm2', 'icarm_id': 2, 'sha256': '0' * 64},
+                         {'name': 'icarm2', 'icarm_id': 2, 'sha256': ES[2]['sha256']},
+                         {'name': 'icarm3', 'icarm_id': 3, 'sha256': '1' * 64}]))
+        with mock.patch.object(fetch, 'SHIPPED', t):
+            for k in ('2', '1'):
+                rc, out, err = self.cli('fetch', k)
+                self.assertEqual(rc, 0, err)
+                self.same_as_unpack(out.splitlines()[0])
+            with mock.patch.object(fetch, 'VERSION', '3.2.0'):
+                rc, out, err = self.cli('fetch', '3')            # record 7 is version 3.1: not compared
+                self.assertEqual(rc, 0, err)
+            os.remove(out.splitlines()[0])
+            with mock.patch.object(fetch, 'VERSION', '3.1.0'):
+                rc, out, err = self.cli('fetch', '3')
+        self.assertEqual((rc, out), (1, ''))
+        self.assertIn("The witness of curve #3 in record 7 (version 3.1) has the sha256 %s, and this package's "
+                      "witnesses.tsv gives %s." % (ES[3]['sha256'], '1' * 64), err)
+        self.assertNotIn('icarm3.witness.json.gz', os.listdir(self.out))
 
     def test_table_md5(self):
         meta = json.loads(self.S.records['/api/records/7'])

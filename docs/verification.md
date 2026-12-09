@@ -34,16 +34,26 @@ Every key and the checks applied to it are specified in the [witness specificati
 
 `rankbound` writes the first two, and the third when the packed lists of the Selmer witness cannot keep their meaning.
 
+## What a verdict proves
+
+An accepted witness proves its upper bound $`\mathrm{rank}~E(\mathbb{Q}) \le S`$, assuming the GRH when the witness
+says so. It proves $`\mathrm{rank}~E(\mathbb{Q}) \ge r`$ only when it also holds $r$ points, which the checker proves
+independent, and its JSON verdict then has `r_proved` true. The rank is proved equal to $r$ when, in addition, $S = r$.
+A witness may instead cite $r$ from elsewhere (`rank_lower_bound.source`). Then $r$ is the claim of its source, and the
+verdict proves only the upper bound. Its statement marks $r$ as "not proved in this witness", so that the equality it
+states rests on the source, its JSON verdict has `r_proved` false, and `rankbound bound` reports "Rank at most $S$".
+Every witness of the database holds its points, and the checker proved them independent for each.
+
 ## Checking
 
 Each witness gets one of the following verdicts.
 
 | verdict | meaning |
 |---|---|
-| `accepted` | Every check passed. |
+| `accepted` | Every check passed, so the upper bound holds, and the lower bound when `r_proved` is true. |
 | `rejected` | A check failed, the file is malformed, or it is for another curve than `--curve`. |
 | `limit` | The witness is over one of the limits below, and is not checked. Nothing is decided. |
-| `error` | The checker could not run, for example, without PARI/GP 2.17 or later, or with `check` not built from `check.c` as it is. |
+| `error` | The checker could not run, for example, without PARI/GP 2.17 or later, or with a program `check` that does not print the sha256 of `check.c`. |
 
 A witness is over a limit, and is not checked, when
 
@@ -60,7 +70,7 @@ A witness is over a limit, and is not checked, when
 - a relation is beyond the C program `check`, because it has a number of more than 4,096 32-bit limbs or too many primes;
 - the linear algebra over $`\mathbb{F}_2`$ fits neither in 85% of the free memory nor, in blocks, in 90% of the free
   disk of its temporary folder (`CHECK_RANK_MEM_MB`, `CHECK_RANK_TMPDIR` and `CHECK_RANK_TMP_MB` set these);
-- PARI/GP runs out of memory, at 8 GB per process;
+- PARI/GP runs out of memory, at 8 GB per process, and 4 GB for the processes that check relations;
 - its limits cannot be computed from its numbers.
 
 The checks on $B$ and $`c_3`$ come before any work that they bound. A prime of $2^{64}$ or more in a relation is not a
@@ -71,7 +81,10 @@ checks, are in the [witness specification](witness-spec.md#7-verdicts).
 
 The checker is the folder `rankbound/check/`, of four files: `__init__.py` and `selmer.py` in Python, `check.gp` in
 PARI/GP, and `check.c` in C. It does not share code with the prover, and its hash, printed with every verdict, covers
-exactly these four files. `make trusted` prints their lengths. The independence is of code, not of authors or of
+exactly these four files. `make trusted` prints their lengths. The command `rankbound check` enters through
+`rankbound/__init__.py` and `rankbound/__main__.py`, which the hash does not cover. The first loads the prover's
+modules only when one of its names is used, and the second runs the checker for `check` before it imports the
+prover's command line, so that a check does not run prover code. The independence is of code, not of authors or of
 algorithms. The prover's 2-isogeny descent, local solubility and Cassels–Tate pairing are ports of the checker's GP
 functions, and its Tate's algorithm and root number are ports of PARI/GP's.
 
@@ -94,4 +107,8 @@ A verdict relies on the following.
 - The program `check`, compiled from `check.c`, which checks each relation $a - b\alpha$ and $(p)$ in exact integer
   arithmetic and computes the ranks over $`\mathbb{F}_2`$. It proves its primes, all below $2^{64}$, by Miller–Rabin to
   the 12 bases 2, 3, …, 37, which is a proof below $`3.18 \cdot 10^{23}`$ (Sorenson–Webster, 2017).
-- Python 3.9 or later, with its standard library.
+- The C compiler that built `check`, and the C library, in particular `getline` and `qsort`. The program prints the
+  sha256 of the source it was compiled from, which the build embeds, and the checker gives `error` when this differs
+  from that of `check.c`. This detects a stale program, but it does not prove that the program was compiled from
+  `check.c`.
+- Python 3.9 or later, with its standard library, in particular `json`, which parses the witness.

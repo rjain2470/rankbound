@@ -77,7 +77,7 @@ class TestProvenance(unittest.TestCase):
         provenance records the cores used."""
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {'SLURM_CPUS_ON_NODE': '1'}), \
                 self.assertLogs('rankbound', 'INFO') as logs:
-            res = rankbound.rankbound(E25, compute=True, workdir=os.path.join(d, 'w'), cores=4)
+            res = rankbound.rankbound(E25, workdir=os.path.join(d, 'w'), cores=4)
             self.assertEqual(machine.allowed_cores(), 1)
         self.assertEqual(res.to_json()['provenance']['parameters']['cores'], 1)
         said = [r.getMessage() for r in logs.records if getattr(r, 'event', None) == 'cores_clamped']
@@ -98,7 +98,7 @@ class TestProvenance(unittest.TestCase):
                     self.assertLogs('rankbound', 'INFO') as logs:
                 if setting is not None:
                     os.environ['RANKBOUND_CORES'] = setting
-                res = rankbound.rankbound(E25, compute=True, workdir=os.path.join(d, 'w'), cores=given)
+                res = rankbound.rankbound(E25, workdir=os.path.join(d, 'w'), cores=given)
             q = res.to_json()['provenance']['parameters']
             self.assertEqual((q['cores'], q['cores_from']), want)
             lines = [r.getMessage() for r in logs.records]
@@ -109,9 +109,9 @@ class TestProvenance(unittest.TestCase):
         for bad in ('0', 'x', '-2'):
             with tempfile.TemporaryDirectory() as d:
                 with mock.patch.dict(os.environ, {'RANKBOUND_CORES': bad}), self.assertRaises(ValueError) as e:
-                    rankbound.rankbound(E25, compute=True, workdir=os.path.join(d, 'w'))
+                    rankbound.rankbound(E25, workdir=os.path.join(d, 'w'))
                 self.assertEqual(str(e.exception), 'RANKBOUND_CORES=%s is not a positive integer.' % bad)
-                r = run_cli('bound', ','.join(map(str, E25)), '--compute', '--dir', d, env=dict(ENV, RANKBOUND_CORES=bad))
+                r = run_cli('bound', ','.join(map(str, E25)), '--dir', d, env=dict(ENV, RANKBOUND_CORES=bad))
                 self.assertEqual((r.returncode, r.stderr.strip()), (2, 'RANKBOUND_CORES=%s is not a positive integer.' % bad))
                 self.assertEqual(os.listdir(d), [])         # refused before any work
 
@@ -122,7 +122,7 @@ class TestProvenance(unittest.TestCase):
         the checker read).  A resume returns the same record; a table row has none."""
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {'RANKBOUND_PROVENANCE_TEST': '1'}):
             w = os.path.join(d, 'w')
-            res = rankbound.rankbound(E25, compute=True, workdir=w, cores=2)
+            res = rankbound.rankbound(E25, workdir=w, cores=2)
             j = res.to_json()
             self.assertEqual((j['schema'], j['verification']), ('rankbound-result-1', 'accepted'))
             p = j['provenance']
@@ -143,7 +143,7 @@ class TestProvenance(unittest.TestCase):
             self.assertEqual(proof['schema'], runner.PROOF_SCHEMA)
             self.assertEqual(proof['files'][os.path.basename(res.witness)], res.witness_sha256)
             self.assertEqual(runtime.read_json(os.path.join(w, 'run.json'))['result']['provenance'], p)
-            again = rankbound.rankbound(E25, compute=True, workdir=w, cores=2)
+            again = rankbound.rankbound(E25, workdir=w, cores=2)
             self.assertEqual((again.origin, again.to_json()['provenance']), ('resumed', p))
         self.assertIsNone(runner.lookup(runner.model([0, -1, 1, 0, 0])[1]).to_json()['provenance'])
 
@@ -206,7 +206,7 @@ class TestInterrupts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        cls.res = rankbound.rankbound(E571, cores=1, compute=True, workdir=os.path.join(cls.tmp, 'ref', N571))
+        cls.res = rankbound.rankbound(E571, cores=1, workdir=os.path.join(cls.tmp, 'ref', N571))
 
     @classmethod
     def tearDownClass(cls):
@@ -225,7 +225,7 @@ class TestInterrupts(unittest.TestCase):
         return st
 
     def bound(self, B, *extra, **kw):
-        return ['bound', ','.join(map(str, E571)), '--compute', '--json', '--dir', os.path.dirname(B)] + list(extra)
+        return ['bound', ','.join(map(str, E571)), '--json', '--dir', os.path.dirname(B)] + list(extra)
 
     def finish(self, B, why):
         """Resume the folder B to its end: the same checked bound as the reference run."""

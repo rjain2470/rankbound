@@ -146,6 +146,39 @@ class TestNormTarget(unittest.TestCase):
         h = [dict(relations=100, bound=7, cost_ch=1.0)]
         self.assertEqual(jobs.decide(h, 7), 'goal')                 # G <= the norm target: an exact stop
 
+    def test_k_stop(self):
+        """With the route's kstop, k (at most G) stops at the norm target too, while G stays above it: decide on the
+        certified solve's k; that solve is the best G, then the smallest k at equal G."""
+        h = [dict(relations=100, bound=29, cost_ch=1.0, k=27)]
+        self.assertEqual((jobs.decide(h, None, norm=27), jobs.decide(h, None, norm=26), jobs.decide(h, None)),
+                         ('goal', None, None))
+
+        class K:            # k is the solve's dimV here
+            target = 27
+            k = staticmethod(lambda r, M: r.dimV)
+            bound = staticmethod(lambda k: k - 10)
+        from helpers import bare_solver
+        with tempfile.TemporaryDirectory() as d:
+            V = bare_solver(State(d), goal_stop=False, kstop=K(), threads=1, sieve_ch=0.0)
+            work = os.path.join(d, 'la')
+            os.makedirs(work)
+            with self.assertLogs('rankbound.detail', 'INFO') as cm:
+                for G, k in ((29, 28), (29, 30), (30, 25), (29, 27)):
+                    V.nrel += 100
+                    r = linalg.SolveResult(bound=G, dimV=k, rank=0, pivots=0, excess=1, ops='', piv='')
+                    self.assertIsNone(V._entry(r, time.time(), -1, work))
+                    out = V.decide()
+                    self.assertEqual((V.last.bound, V.last_k), (29, 27 if k == 27 else 28))
+                    self.assertEqual(out == 'goal', k == 27, out)
+            said = [x.getMessage() for x in cm.records]
+            self.assertEqual([e['k'] for e in V.hist], [28, 28, 28, 27])
+            self.assertIn('400 relations: G <= 29, k <= 27, rank <= 17 so far', said[-1])
+            V.kstop = None                              # G alone: no k
+            V.last = None
+            V._entry(linalg.SolveResult(bound=29, dimV=1, rank=0, pivots=0, excess=1, ops='', piv=''), time.time(), -1,
+                     work)
+            self.assertNotIn('k', V.hist[-1])
+
 
 class TestLoop(FakeRun, unittest.TestCase):
     def test_never_fits(self):
@@ -289,7 +322,7 @@ class TestEndToEnd(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(); cwd = os.getcwd()
         try:
             os.chdir(cls.tmp)
-            cls.res = rankbound(E571, cores=1, compute=True)
+            cls.res = rankbound(E571, cores=1)
         finally:
             os.chdir(cwd)
 
@@ -332,12 +365,17 @@ class TestEndToEnd(unittest.TestCase):
     def test_final_certifies_best(self):
         """A final stop ('too_long', 'budget') with a solve (the artifact la/best) certifies it: a witness with the
         run's claims, the outcome the stop's; with ProofData's final and reason (entry's
-        fields; before that merge, in its record); without one, a final Stopped with the reason."""
+        fields; before that merge, in its record); without one, a final Stopped with the reason. The lower bound is
+        unknown here, so the bound is not sharp."""
+        from unittest import mock
+        from rankbound import selmer
+        load = selmer.fld.load
         for oc in ('too_long', 'budget'):
             B = self.copy('final_' + oc)
             S = State(B)
             S.write_stop(oc, window=60, threads=1, need_s=7200, budget_core_hours=1.0)
-            with self.assertLogs('rankbound', 'INFO'):
+            with mock.patch.object(selmer.fld, 'load', lambda d: dict(load(d), rank_lower_bound=None)), \
+                    self.assertLogs('rankbound', 'INFO'):
                 p = Job(B).witness(1, None, oc)
             self.assertEqual((p.outcome, p.rank_bound), (oc, self.res.rank_bound))
             fin = (getattr(p, 'final', None), getattr(p, 'reason', None)) if hasattr(p, 'final') else \
@@ -358,6 +396,20 @@ class TestEndToEnd(unittest.TestCase):
             with self.assertRaises(Stopped) as cm:
                 Job(B).witness(1, None, oc)
             self.assertEqual((cm.exception.outcome, cm.exception.reason), (oc, msg))
+
+    def test_final_sharp_completes(self):
+        """A final stop whose witness reaches the rank's lower bound is complete: no final, no reason."""
+        from unittest import mock
+        from rankbound import selmer
+        load = selmer.fld.load
+        for oc in ('too_long', 'budget'):
+            B = self.copy('sharp_' + oc)
+            State(B).write_stop(oc, window=60, threads=1, need_s=7200, budget_core_hours=1.0)
+            with mock.patch.object(selmer.fld, 'load', lambda d: dict(load(d), rank_lower_bound=self.res.rank_bound)), \
+                    self.assertLogs('rankbound', 'INFO'):
+                p = Job(B).witness(1, None, oc)
+            self.assertEqual((p.rank_bound, p.rank_lower_bound, p.final, p.reason),
+                             (self.res.rank_bound, self.res.rank_bound, None, None))
 
     def test_retry(self):
         """A final stop is cleared for a run that has more: 'too_long' with a longer window or more cores, 'budget'

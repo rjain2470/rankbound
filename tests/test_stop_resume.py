@@ -96,7 +96,7 @@ d, pidf = sys.argv[1], sys.argv[2]
 checker = [sys.executable, '-c', 'import os, time\nopen(%%r, "w").write(str(os.getpid()))\nos.replace(%%r, %%r)\n'
            'time.sleep(60)' %% (pidf + '.tmp', pidf + '.tmp', pidf)]
 try:
-    bound([0, -1, 1, -929, -10595], compute=True, workdir=d, checker=checker)
+    bound([0, -1, 1, -929, -10595], workdir=d, checker=checker)
 except KeyboardInterrupt as e:
     sys.exit(128 + getattr(e, 'signum', 2))
 ''' % SRC
@@ -397,18 +397,18 @@ class TestRelationsShared(unittest.TestCase):
         E = ','.join(map(str, E571))
         with self.assertLogs('rankbound', 'INFO'), redirect_stdout(io.StringIO()):
             for k in (1, 2):
-                self.assertEqual(cli.main(['bound', E, '--shard', '%d/2' % k, '--dir', w, '--compute']), 0)
+                self.assertEqual(cli.main(['bound', E, '--shard', '%d/2' % k, '--dir', w]), 0)
         d = os.path.join(w, N571)
         S = State(d)
         names = S.finished()
         out = io.StringIO()
         with self.assertLogs('rankbound', 'INFO') as lg, redirect_stdout(out):
-            self.assertEqual(cli.main(['bound', E, '--r', '0', '--dir', w, '--compute', '--json']), 0)
+            self.assertEqual(cli.main(['bound', E, '--r', '0', '--dir', w, '--json']), 0)
         res = json.loads(out.getvalue().splitlines()[-1])
         self.assertEqual((res['rank_bound'], res['rank_lower_bound']), (0, 0))
         self.assertEqual(S.finished(), names, lg.output)                # nothing sieved after the shards
         with self.assertLogs('rankbound', 'INFO'), redirect_stdout(out):
-            self.assertEqual(cli.main(['bound', E, '--dir', w, '--compute', '--json']), 0)
+            self.assertEqual(cli.main(['bound', E, '--dir', w, '--json']), 0)
         res = json.loads(out.getvalue().splitlines()[-1])
         self.assertEqual((res['rank_bound'], res['rank_lower_bound'], S.finished()), (0, None, names))
         with open(os.path.join(d, 'run.json')) as f:

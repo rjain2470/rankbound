@@ -772,6 +772,23 @@ def norm_target(F, r):
     return max(G, -1)
 
 
+class NormStop:
+    """The sieve's norm-kernel stop: k <= target makes S_norm least without elements (norm_target)."""
+
+    def __init__(self, F):
+        S = s_primes(F)[0]
+        self.S, self.w = set(S), F['w']
+        self.c = int(F['r1']) + (3 - int(F['r1'])) // 2 + s_count(F, S) - 1 - len(S)      # as norm_target's
+        self.target = norm_target(F, F.get('rank_lower_bound'))
+
+    def k(self, res, M):
+        return k_of(res, M.ns, M.col.with_prime(self.S))
+
+    def bound(self, k):
+        """Return S_norm without elements at k."""
+        return parity_floor(self.c + k, self.w)
+
+
 def s_count(F, S):
     """Return #S_K, the number of primes of K above S."""
     f = [int(x) for x in F['poly']]
@@ -1470,7 +1487,7 @@ class Job(Folder):
                 if names is None and outcome in sieve.FINAL:      # no solve to certify
                     raise Stopped(self.dir, outcome=outcome, reason=final_reason(S, jobs))
                 V = sieve.Solver.of(S, F, prm, jobs)
-                V.budget = b
+                V.budget, V.kstop = b, NormStop(F)
                 V.load(names)
                 if rec:         # that solve's column count
                     V.M.pad = rec.get('ncols', 0)
@@ -1483,6 +1500,7 @@ class Job(Folder):
                     raise Stopped(self.dir)
                 if V.last.bound is None:
                     raise RankboundError(sieve.too_dense_text(V.last, self.dir))
+                V.last_k = V.k_of(V.last)       # the shrink keeps it
                 if rec:
                     S.commit_best(la)
             V.budget = b
@@ -1511,7 +1529,8 @@ class Job(Folder):
                         'witness': round(time.time() - t, 1)},
                'spent': self.store.spent()}
         final = {}
-        if res['outcome'] in sieve.FINAL:
+        sharp = r is not None and res['rank_bound'] <= r      # the lower bound: no run can do better
+        if res['outcome'] in sieve.FINAL and not sharp:
             final = {'final': res['outcome'], 'reason': final_reason(S, jobs)}
         final['data'] = c                       # the runner writes it
         return ProofData(witness=path, rank_bound=res['rank_bound'], hypothesis='GRH', statement=c['statement'],
@@ -1565,12 +1584,14 @@ class Job(Folder):
         if not S.stopped():
             say('how_sieve', about=about(est))
         self.note(stage='sieving')
-        norm = norm_target(F, F.get('rank_lower_bound'))
+        kstop = NormStop(F)
+        norm = kstop.target
         while True:
             sieve.size_slices(self.dir, cores)
             try:
                 self.outcome, self.solver = sieve.sieve_run(self.dir, jobs=cores, budget=budget, window=window,
-                                                            meter=meter, redecide=self.rebound, norm=norm)
+                                                            meter=meter, redecide=self.rebound, norm=norm,
+                                                            kstop=kstop)
                 break
             except sieve.DriedUp as e:                # each re-tune raises lpb by at least 2, up to LPB_MAX
                 if self.retune(e) is None:              # lpb cannot go higher: the dry check's plateau

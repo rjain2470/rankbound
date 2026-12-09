@@ -72,7 +72,30 @@ $`y^2 = x(x^2 + ax + b)`$, and $`E': y^2 = x(x^2 + a'x + b')`$ is 2-isogenous to
    $`S^{(\phi)}(E/\mathbb{Q})`$. Let $`\rho_1`$ and $`\rho_1'`$ be the ranks of the pairings $`\Theta_1'`$ and
    $`\Theta_1`$ on them \[[Fis17](#fis17), Thm. 2.1\]. The checker computes them
    from a point on a conic for each basis element and local points at $\mathbb{R}$, 2, 3, 5, 7 and the bad primes,
-   and checks that each matrix is alternating. Then, with $t$ as [above](#the-2-parity-theorem),
+   and checks that each matrix is alternating. For basis elements $\xi$ and $\eta$ of $`\mathrm{Sel}(a, b)`$, let
+   $`C_\xi: y^2 = q(x, z) = \xi x^4 + ax^2z^2 + (b/\xi)z^4`$, and let $L$ be the tangent line at the conic point to
+   $`W^2 = \xi X^2 + aXY + (b/\xi)Y^2`$, scaled to a primitive integral linear form in $X$, $Y$ and $W$. The entry of
+   $`\Theta_1`$ is the sum over all places $v$ of $`(c_v, \eta)_v`$, where $`c_v`$ is the class of $L(x^2, z^2, y)$ at
+   any point of $`C_\xi(\mathbb{Q}_v)`$ at which it is nonzero \[[Fis17](#fis17), §3, §5\]. The other places
+   contribute nothing, by the following lemma, and likewise for $`\mathrm{Sel}(a', b')`$.
+
+   *Lemma.* Let $p \ge 11$ be a prime outside $\Sigma$. Then $`(c_p, \eta)_p = 1`$.
+
+   *Proof.* The checker verifies that the prime factors of every basis element, of $b$ and of $`a^2 - 4b`$ lie in
+   $\Sigma$, so $\xi$, $\eta$, $b/\xi$ and $`a^2 - 4b`$ are units at $p$. The discriminant of $q$ is
+   $`2^4b(a^2 - 4b)^2`$, so $`C_\xi`$ reduces modulo $p$ to a smooth curve of genus one, and $q$ is not the square of a
+   binary quadratic form modulo $p$. As $L$ is primitive, $L(x^2, z^2, y)$ vanishes at most at four points of
+   $`C_\xi(\mathbb{F}_p)`$. Indeed, if the coefficient $`\ell_3`$ of $W$ is nonzero modulo $p$, a zero has
+   $`\ell_3y = -(\ell_1x^2 + \ell_2z^2)`$, so $(x : z)$ is a root of the binary quartic
+   $`\ell_3^2q - (\ell_1x^2 + \ell_2z^2)^2`$, which is nonzero modulo $p$, and $(x : z)$ determines $y$. Otherwise,
+   $`\ell_1x^2 + \ell_2z^2`$ is nonzero modulo $p$ and has at most two roots $(x : z)$, each with at most two points. By
+   the Hasse bound, $`\#C_\xi(\mathbb{F}_p) \ge p + 1 - 2\sqrt{p} > 4`$ for $p \ge 11$, so some point of
+   $`C_\xi(\mathbb{F}_p)`$ is not a zero of $L$. It is a smooth point, so by Hensel's lemma it lifts to infinitely
+   many points of $`C_\xi(\mathbb{Q}_p)`$, at each of which $L(x^2, z^2, y)$ is a unit. Take one with
+   $q(x, z) \ne 0$. Then $`c_p`$ and $\eta$ are units at the odd prime $p$, and $`(c_p, \eta)_p = 1`$. $\square$
+
+   The primes 3, 5 and 7 are always places, as $p + 1 - 2\sqrt{p} \le 4$ for $p \le 7$. Then, with $t$ as
+   [above](#the-2-parity-theorem),
 
    ```math
    \dim \mathrm{Sel}_2(E) - t = s + s' - 2 - \rho_1
@@ -92,7 +115,8 @@ $`y^2 = x(x^2 + ax + b)`$, and $`E': y^2 = x(x^2 + a'x + b')`$ is 2-isogenous to
    $`\mathrm{Sel}_2(E)`$ has rank $\rho$, then $`r_\infty \le \dim \mathrm{Sel}_2(E) - t - \rho
    = s + s' - 2 - \rho_1 - \rho`$. The same holds for $E'$ with $`\rho_1'`$ and $`\rho'`$, since isogenous curves
    have the same $`r_\infty`$. The pairing is computed by \[[Fis22](#fis22), Thm. 3.1\], as for curves without
-   2-torsion ([step 9](#the-2-selmer-bound)).
+   2-torsion ([step 9](#the-2-selmer-bound)), with the places of $E$ for both $E$ and $E'$, as isogenous curves have
+   the same bad primes.
 4. *The bound.* The bound from the root $e$ is
 
    ```math
@@ -206,14 +230,37 @@ witness's claims ([witness-spec.md](witness-spec.md#67-claims)).
    $`S \ge \dim \mathrm{Sel}_2(E)`$.
 9. *The Cassels–Tate pairing.* An element of $`\mathrm{Sel}_2(E)`$ can be given as an integral binary quartic $g$
    with invariants $`I = c_4`$ and $`J = 2c_6`$ that is locally soluble at $\mathbb{R}$, 2, 3, 5, 7 and the bad
-   primes. Elsewhere, it is soluble automatically. Indeed, with $`\mathrm{disc}~g`$ the discriminant of $g(x, 1)$
-   as a polynomial, $`4I^3 - J^2 = 27\,\mathrm{disc}~g`$ and
+   primes. Elsewhere, it is soluble automatically. Indeed, with $`\mathrm{disc}~g`$ the discriminant of the binary
+   quartic form $g$, $`4I^3 - J^2 = 27\,\mathrm{disc}~g`$ and
    $`c_4^3 - c_6^2 = 1728\Delta`$ give $`\mathrm{disc}~g = 2^8\Delta`$. So, for an odd prime $p \nmid \Delta$, the curve
    $`y^2 = g(u, v)`$ reduces modulo $p$ to a smooth curve of genus one, which has a point over $`\mathbb{F}_p`$ by the
    Hasse bound, and the point lifts to $`\mathbb{Q}_p`$ by Hensel's lemma. Given
    quartics $`g_1, \ldots, g_n`$, the checker computes the matrix of the Cassels–Tate pairing on them by
-   \[[Fis22](#fis22), Thm. 3.1, Remark 3.3\]. Its diagonal is zero, as the pairing is alternating, so its rank $\rho$
-   is even. The kernel of the pairing on $`\mathrm{Sel}_2(E)`$ contains the image of $`E(\mathbb{Q})/2E(\mathbb{Q})`$
+   \[[Fis22](#fis22), Thm. 3.1, Remark 3.3\]. The entry for $`g_i`$ and $`g_j`$ is the sum over all places $v$ of
+   $`(a_j, \gamma_1(P_v))_v`$, where $`a_j = g_j(1, 0)`$, $`\gamma_1`$ is the binary quadratic form given by $`g_i`$,
+   $`g_j`$ and a third quartic ([witness-spec.md](witness-spec.md#45-the-casselstate-section)), and $`P_v`$ is any point
+   of $`C_i: y^2 = g_i(x, z)`$ over $`\mathbb{Q}_v`$ with $`\gamma_1(P_v) \ne 0`$. The checker sums over
+   $\mathbb{R}$, 2, 3, 5, 7, every bad prime of $E$, including those left out of $S$ in step 1, and the extra primes
+   that the witness lists for the pair. It requires every prime factor of $`a_j`$, and of the numerator and the
+   denominator of the content of $`\gamma_1`$, to be among these primes. The other places contribute nothing, by the
+   following lemma.
+
+   *Lemma.* Let $p \ge 11$ be a prime of good reduction for $E$ that divides neither $`a_j`$ nor the numerator or the
+   denominator of the content of $`\gamma_1`$. Then $`(a_j, \gamma_1(P_p))_p = 1`$.
+
+   *Proof.* As $`g_i`$ is integral and $`\mathrm{disc}~g_i = 2^8\Delta`$ is prime to $p$, the curve $`C_i`$ reduces
+   modulo $p$ to a smooth curve of genus one. Write $`\gamma_1 = c\gamma`$, with $c$ the content and $\gamma$ a primitive
+   integral form. Then $\gamma$ is nonzero modulo $p$, so it vanishes at most at two points $(x : z)$ of
+   $`\mathbb{P}^1(\mathbb{F}_p)`$, and hence at most at four points of $`C_i(\mathbb{F}_p)`$. By the Hasse bound,
+   $`\#C_i(\mathbb{F}_p) \ge p + 1 - 2\sqrt{p} > 4`$ for $p \ge 11$, so some point of $`C_i(\mathbb{F}_p)`$ is not a
+   zero of $\gamma$. It is a smooth point, so by Hensel's lemma it lifts to infinitely many points of
+   $`C_i(\mathbb{Q}_p)`$, with $x$ and $z$ coprime in $`\mathbb{Z}_p`$, at each of which $`\gamma_1(x, z)`$ is a unit.
+   Take one with $`g_i(x, z) \ne 0`$ as $`P_p`$. Then $`a_j`$ and $`\gamma_1(P_p)`$ are units at the odd prime $p$, and
+   $`(a_j, \gamma_1(P_p))_p = 1`$. $\square$
+
+   The primes 3, 5 and 7 are always places, as $p + 1 - 2\sqrt{p} \le 4$ for $p \le 7$. The pairing matrix has a
+   zero diagonal, as the pairing is alternating, so its rank $\rho$ is even. The kernel of the pairing on
+   $`\mathrm{Sel}_2(E)`$ contains the image of $`E(\mathbb{Q})/2E(\mathbb{Q})`$
    and the elements that map to the divisible part of $`\text{Ш}(E)`$ (dimension $`r_\infty`$), so
 
    ```math
@@ -247,14 +294,36 @@ inequality at $T = B$ itself, in exact interval arithmetic, as it need not be mo
 \[[BDF08](#bdf08)\] is the Riemann hypothesis for the $L$-functions of the nontrivial characters of $\mathrm{Cl}(K)$.
 
 Only $`\mathrm{Cl}(K)/2\mathrm{Cl}(K)`$ is used, through $G$ and $k$. So, it is enough to assume the GRH for the Dedekind
-zeta functions of the unramified quadratic extensions of $K$ \[[KSW19](#ksw19), Remark 4.1\]. The argument is as
-follows. Suppose that the primes of norm below $T$ do not generate $`\mathrm{Cl}(K)/2\mathrm{Cl}(K)`$. Then, some
-character $`\chi: \mathrm{Cl}(K) \to \{\pm 1\}`$ is nontrivial and is trivial on all of them. By class field theory,
-$\chi$ cuts out a quadratic extension $L/K$, unramified at every place, in which these primes split, and
-$`\zeta_L(s) = \zeta_K(s) L(s, \chi)`$, so the GRH for $`\zeta_L`$ gives it for $L(s, \chi)$. This is all that the
-argument of \[[BDF08](#bdf08), Thm. 2.1\] uses. Its proof fixes one nontrivial character that is trivial on the
-primes of norm below $T$, assumes the Riemann hypothesis only for its $L$-function, and replaces the sum over the
-zeros of $`\zeta_K`$ by its exact value from the explicit formula. Applied to this one $\chi$, it contradicts (10).
+zeta functions of the unramified quadratic extensions of $K$ \[[KSW19](#ksw19), Remark 4.1\]. Indeed, if the primes of
+norm below $T$ do not generate $`\mathrm{Cl}(K)/2\mathrm{Cl}(K)`$, some nontrivial character
+$`\chi: \mathrm{Cl}(K) \to \{\pm 1\}`$ is trivial on all of them, and then (10) fails under this hypothesis, by the
+following lemma.
+
+*Lemma.* Let $`\chi: \mathrm{Cl}(K) \to \{\pm 1\}`$ be a nontrivial character with $`\chi(\mathfrak{p}) = 1`$ for every
+prime ideal $`\mathfrak{p}`$ of norm below $T$, and let $L/K$ be the quadratic extension that it cuts out. If the
+GRH holds for $`\zeta_L`$, then (10) fails at $T$.
+
+*Proof.* By class field theory, $L/K$ is unramified at every place, the real places included, and
+$`\zeta_L(s) = \zeta_K(s)L(s, \chi)`$. As $\chi$ is trivial on every principal ideal, it is a Hecke character of
+conductor 1 that is trivial at the infinite places. So, $L(s, \chi)$ has conductor $`\lvert d_K \rvert`$ and the gamma
+factor $`\Gamma_{\mathbb{R}}(s)^{r_1}\Gamma_{\mathbb{C}}(s)^{r_2}`$ of $`\zeta_K`$, and, as $\chi$ is nontrivial, it is
+entire, with $L(1, \chi) \ne 0$. Each nontrivial zero of $L(s, \chi)$ is then a zero of $`\zeta_L`$, so it lies on
+the line $\mathrm{Re}~s = 1/2$. The explicit formula for $L(s, \chi)$, with the test function behind (10), whose
+Fourier transform is nonnegative, shows that the sum over the nontrivial zeros of $L(s, \chi)$ is at most a positive
+multiple of the right side of (10) less
+
+```math
+2 \sum_{\mathfrak{p}, m:\, N\mathfrak{p}^m < T} \chi(\mathfrak{p})^m \frac{\log N\mathfrak{p}}{N\mathfrak{p}^{m/2}}
+\left(1 - \frac{\log N\mathfrak{p}^m}{\log T}\right)
+```
+
+\[[BDF08](#bdf08)\]. As every zero has real part 1/2, each term of the sum over the zeros is nonnegative.
+Every $`\mathfrak{p}`$ in the displayed sum has norm below $T$, so $`\chi(\mathfrak{p}) = 1`$, and that sum is the left
+side of (10). Hence, the left side of (10) is at most its right side, and (10) fails. $\square$
+
+The lemma uses the Riemann hypothesis only for $L(s, \chi)$, which the GRH for $`\zeta_L`$ implies. When $K$ is
+totally real, $L$ is totally real, as the real places of $K$ do not ramify in $L$, so the Riemann hypothesis for the
+Dedekind zeta functions of totally real fields suffices.
 
 The hypothesis is only this one. It is not the GRH for $L(E, s)$, nor the BSD conjecture. The unconditional bound uses
 Minkowski's theorem that every ideal class contains an integral ideal of norm at most Minkowski's bound.

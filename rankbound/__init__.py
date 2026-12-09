@@ -33,7 +33,7 @@ def rankbound(E: Sequence[Union[int, str]], *, r: Optional[int] = None,
               points: Optional[Sequence[Sequence[Union[int, str]]]] = None, relations: Optional[str] = None,
               uncond: bool = False, bad_primes: Optional[Sequence[Union[int, str]]] = None, ecm_hours: float = 1.0,
               cores: Optional[int] = None, max_hours: Optional[float] = None, budget: Optional[float] = None,
-              workdir: Optional[str] = None, compute: bool = False) -> 'Result':
+              workdir: Optional[str] = None) -> 'Result':
     """Return a certified bound rank E(Q) <= S as a Result; this is `rankbound bound` as a function.
 
     E is [a1, a2, a3, a4, a6] or [a4, a6], on any model.  If E(Q)[2] != 0, a 2-isogeny descent bounds the rank
@@ -49,9 +49,23 @@ def rankbound(E: Sequence[Union[int, str]], *, r: Optional[int] = None,
     """
     from . import runner
     return runner.bound(E, r=r, points=points, relations=relations, uncond=uncond, bad_primes=bad_primes,
-                        ecm_hours=ecm_hours, cores=cores, max_hours=max_hours, budget=budget, workdir=workdir,
-                        compute=compute)
+                        ecm_hours=ecm_hours, cores=cores, max_hours=max_hours, budget=budget, workdir=workdir)
 
 
-__all__ = ['rankbound', 'Result', 'Curve', 'RankboundError', 'NotApplicable', 'FactorisationNeeded', 'Locked',
+def lookup(E: Union[int, str, Sequence[Union[int, str]]], *, r: Optional[int] = None, uncond: bool = False,
+           bad_primes: Optional[Sequence[Union[int, str]]] = None) -> Optional['Result']:
+    """Return the entry of the table of witnesses (witnesses.tsv) for E as a Result, or None if the table does not
+    have a witness for it; this is `rankbound lookup` as a function.  Nothing is computed.
+
+    E is an ICARM id (3862, '3862' or 'icarm3862') or [a1, a2, a3, a4, a6] or [a4, a6] on any model.  The Result's
+    origin and outcome are 'table', its witness is None, and record_file names its witness in the database's
+    record, which `rankbound fetch` downloads and `rankbound check` verifies.  A given r above the bound raises
+    ValueError.  With uncond, a bound assuming the GRH gives None.  witnesses.tsv ships with the repository, and
+    without it lookup raises ValueError.
+    """
+    from . import runner
+    return runner.table(E, r=r, uncond=uncond, bad_primes=bad_primes)
+
+
+__all__ = ['rankbound', 'lookup', 'Result', 'Curve', 'RankboundError', 'NotApplicable', 'FactorisationNeeded', 'Locked',
            'Stopped', '__version__']

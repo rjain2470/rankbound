@@ -42,7 +42,7 @@ class TestCT(Tmp):
     def test_partial_basis(self):
         """697691.a1 with r = 2 (no points): dim(Sel_2 cap V) = 3, S = 4.  The old gate (3 - min(r, 3) < 2) skipped the Cassels-Tate step
         (bound 4); the pairing on the partial basis has rank 2: bound 2 through the public API, checked."""
-        res = rankbound(E697691, r=2, compute=True, workdir=os.path.join(self.d, 'job'))
+        res = rankbound(E697691, r=2, workdir=os.path.join(self.d, 'job'))
         self.assertEqual((res.rank_bound, res.checked), (2, True))
         v = check.check(res.witness)
         self.assertEqual((v['verdict'], v['rank_upper_bound']), ('accepted', 2))

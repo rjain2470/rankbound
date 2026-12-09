@@ -4,7 +4,7 @@ rechecked (F(a, b) = +-the product of its primes, each prime and below 2^lpb, gc
 range among them), the siever's interface on a state folder; the job's rules, folder and runs (below)."""
 import glob, gzip, itertools, json, math, os, random, shutil, signal, subprocess, sys, tempfile, time, unittest
 from rankbound import check as vf
-from rankbound import RankboundError, Stopped, rankbound
+from rankbound import RankboundError, Stopped, lookup, rankbound
 from rankbound.selmer import Job
 from rankbound.sieve import State
 from rankbound import arith, curve as cv, field, linalg, machine, runtime, sieve, witness
@@ -1326,7 +1326,7 @@ class TestEndToEnd(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(); cwd = os.getcwd()
         try:
             os.chdir(cls.tmp)
-            cls.res = rankbound(E571, cores=1, compute=True)       # the 2-descent on the sieve's relations, then the Cassels-Tate step
+            cls.res = rankbound(E571, cores=1)       # the 2-descent on the sieve's relations, then the Cassels-Tate step
         finally:
             os.chdir(cwd)
 
@@ -1338,7 +1338,7 @@ class TestEndToEnd(unittest.TestCase):
         """rankbound() on any model: rank_bound 0 (rank 0, Sha[2] = (Z/2)^2: the 2-descent's 2, then the Cassels-Tate pairing of
         rank 2), checked, 'exact' (G = 1, the characters' bound); a second call answers from run.json; the default
         workdir is ./rankbound_work/NAME, NAME the minimal model's a-invariants.  A curve with E(Q)[2] != 0 goes to the
-        2-descent (rank 0 unconditionally for y^2 = x^3 - x), or the table."""
+        2-descent (rank 0 unconditionally for y^2 = x^3 - x), and lookup gives its row of witnesses.tsv."""
         res = self.res
         d = res.details
         self.assertEqual((res.rank_bound, res.G, d['u'], d['n'], d['claims']['S']), (0, 1, 1, 0, 2))
@@ -1348,13 +1348,13 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(os.path.dirname(res.workdir), os.path.realpath(os.path.join(self.tmp, 'rankbound_work')))
         self.assertEqual((os.path.basename(res.workdir), res.name), (N571, N571))
         t = time.time()
-        again = rankbound(E571, workdir=res.workdir, compute=True)
+        again = rankbound(E571, workdir=res.workdir)
         self.assertEqual((again.rank_bound, again.witness, again.details['earlier']), (0, res.witness, True))
         self.assertLess(time.time() - t, 15)
-        res = rankbound([0, 0, 0, -1, 0], workdir=os.path.join(self.tmp, 'e2'), compute=True)    # y^2 = x^3 - x
+        res = rankbound([0, 0, 0, -1, 0], workdir=os.path.join(self.tmp, 'e2'))    # y^2 = x^3 - x
         self.assertEqual((res.rank_bound, res.grh, res.method, res.torsion, res.checked, res.proved_equal),
                          (0, False, '2-isogeny descent', [2, 2], True, True))
-        res = rankbound([0, 0, 0, -1, 0], workdir=os.path.join(self.tmp, 'e3'))     # listed in witnesses.tsv
+        res = lookup([0, 0, 0, -1, 0])                                              # listed in witnesses.tsv
         self.assertEqual((res.rank_bound, res.grh, res.method, res.torsion, res.proved_equal, res.known),
                          (0, False, '2-isogeny descent', [2, 2], True, True))
 
@@ -1455,7 +1455,7 @@ class TestEndToEnd(unittest.TestCase):
         for k, how in ((1, 'stop'), (0, 'term')):
             B, tmp = self.fresh(how), tempfile.mkdtemp(dir=self.tmp)
             self.slow(B)
-            p = subprocess.Popen(CLI + ['bound', ','.join(map(str, E571)), '--compute', '--dir', os.path.dirname(B),
+            p = subprocess.Popen(CLI + ['bound', ','.join(map(str, E571)), '--dir', os.path.dirname(B),
                                         '--cores', '2'] + (['--shard', '2/2'] if k else []), cwd=self.tmp,
                                  env=dict(ENV, TMPDIR=tmp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             self.end_on_failure(p)
@@ -1616,7 +1616,7 @@ class TestModels(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.d = tempfile.mkdtemp()
-        cls.r37 = rankbound(E37, points=[(0, 0)], workdir=os.path.join(cls.d, 'e37'), compute=True)
+        cls.r37 = rankbound(E37, points=[(0, 0)], workdir=os.path.join(cls.d, 'e37'))
 
     @classmethod
     def tearDownClass(cls):
@@ -1699,7 +1699,7 @@ class TestModels(unittest.TestCase):
             self.assertNotEqual(vf.check(t)['verdict'], 'accepted', what)
         selmer.SKIP = False
         try:
-            r = rankbound(E37, points=[(0, 0)], workdir=os.path.join(self.d, 'e37full'), compute=True)
+            r = rankbound(E37, points=[(0, 0)], workdir=os.path.join(self.d, 'e37full'))
         finally:
             selmer.SKIP = True
         f = vf.load(r.witness)
@@ -1738,7 +1738,7 @@ class TestModels(unittest.TestCase):
         with self.assertRaisesRegex(RankboundError, cyclic):
             rankbound([0, 0, 0, -3, 1], points=two, workdir=w, uncond=True)
         self.assertFalse(os.path.exists(os.path.join(w, 'curve.json')))
-        r = rankbound([0, 0, 0, -3, 1], r=1, compute=True, workdir=os.path.join(self.d, 'cyclic_r'))     # r cited: fine
+        r = rankbound([0, 0, 0, -3, 1], r=1, workdir=os.path.join(self.d, 'cyclic_r'))     # r cited: fine
         self.assertEqual((r.rank_bound, r.rank_lower_bound, r.r_proved, r.checked), (1, 1, False, True))
 
 

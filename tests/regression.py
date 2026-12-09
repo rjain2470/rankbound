@@ -8,7 +8,7 @@
 run: one row per curve (tool rankbound) and per witness checked (tool verify) in --out, with the bound S and its
 hypothesis, the witness's format, CPU (user + sys of the process and every child it waited for, os.wait4) and wall
 seconds, and the checker's verdict.  rankbound runs `python3 -m rankbound bound AINVS --bad-primes .. --r R
---ecm-hours 0 --compute --cores C --dir WORK --json` plus the row's options; its work folder is removed afterwards
+--ecm-hours 0 --cores C --dir WORK --json` plus the row's options; its work folder is removed afterwards
 unless --keep.  Tasks run cheapest first (by log10 |disc|), W at once.
 check: FAIL when a row is missing or not ok, the verdict is not accepted, S < r (unsound), S != expect_S, or the
 hypothesis is not the expected one; with --record, write the run's S into expect_S instead.  Exit 1 on any FAIL."""
@@ -111,7 +111,7 @@ def task(c, a, ctx):
     rb = row(c, 'rankbound', a.cores, ctx)
     work = tempfile.mkdtemp(prefix='rb-' + re.sub(r'[^A-Za-z0-9_.-]', '_', c['id'])[:64] + '-', dir=a.work)
     cmd = [sys.executable, '-m', 'rankbound', 'bound', '--curve-arg=' + c['ainvs'], '--bad-primes', c['bad_primes'],
-           '--ecm-hours', '0', '--compute', '--cores', str(a.cores), '--dir', work, '--json']
+           '--ecm-hours', '0', '--cores', str(a.cores), '--dir', work, '--json']
     if c['r'] != '':
         cmd += ['--r', c['r']]
     cmd += c.get('options', '').split()

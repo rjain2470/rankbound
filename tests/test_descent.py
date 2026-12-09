@@ -77,7 +77,7 @@ class TestSaturation(unittest.TestCase):
         a = [0, 0, 0, -25, 0]
         Q = cv.mul(a, (Fraction(-4), Fraction(6)), 2)
         with tempfile.TemporaryDirectory() as d:
-            res = rankbound(a, points=[[str(Q[0]), str(Q[1])]], workdir=os.path.join(d, 'w'), compute=True)
+            res = rankbound(a, points=[[str(Q[0]), str(Q[1])]], workdir=os.path.join(d, 'w'))
         self.assertEqual((res.rank_bound, res.rank_lower_bound, res.r_proved, res.checked), (1, 1, True, True))
 
 
@@ -345,11 +345,11 @@ class TestCommandLine(unittest.TestCase):
     def test_cli(self):
         with tempfile.TemporaryDirectory() as d:
             w = os.path.join(d, 'w')
-            r = self.run_cli('bound', '1,0,1,4,-6', '--dir', w)                       # ICARM #865: looked up
+            r = self.run_cli('lookup', '1,0,1,4,-6')                                  # ICARM #865
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertIn('This curve is already in the table of witnesses. Rank 0, unconditionally. Add '
-                          '--compute to compute it again.', r.stdout)
-            r = self.run_cli('bound', '1,0,1,4,-6', '--dir', w, '--compute')
+            self.assertIn('icarm865: Rank 0, unconditionally. Witness: icarm865.witness.json in the database record, '
+                          'which rankbound fetch 865 downloads and rankbound check verifies.', r.stdout)
+            r = self.run_cli('bound', '1,0,1,4,-6', '--dir', w)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             progress = [l[9:] for l in r.stderr.splitlines() if not l[9:].startswith('Work folder ')]
             self.assertEqual(progress, ['Conductor 14, two bad primes, root number +1, torsion Z/6.',

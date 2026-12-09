@@ -3,6 +3,7 @@ checked; a changed witness or a missing id is refused.  A bundle is one gzip mem
 write, with the uncompressed text of a single-stream bundle; each entry's offsets give exactly its member; a
 single-stream bundle (rankbound 3.0) still unpacks, and has no offsets."""
 import gzip, hashlib, io, json, os, shutil, subprocess, sys, tempfile, unittest
+from unittest import mock
 from rankbound import bundle, rankbound
 from rankbound.core import TWO_ISOGENY
 from helpers import SRC
@@ -19,7 +20,7 @@ class TestBundle(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.d = tempfile.mkdtemp()
-        cls.res = [rankbound(a, points=pts, workdir=os.path.join(cls.d, 'w%d' % k), compute=True)
+        cls.res = [rankbound(a, points=pts, workdir=os.path.join(cls.d, 'w%d' % k))
                    for k, (a, pts) in enumerate((([0, 0, 0, -25, 0], [['-4', '6']]),        # 2-isogeny, .json
                                                  ([0, -1, 1, -929, -10595], [])))]           # 2-Selmer, .json.gz
         cls.entries = []
@@ -193,6 +194,35 @@ class TestFormat2(unittest.TestCase):
             self.assertIn(name, str(c.exception))
             self.assertEqual(os.listdir(out), [])
 
+    def test_bomb(self):
+        """Decompression stops at MAX_WITNESS (a witness) and MAX_INDEX (the first member), and nothing is written:
+        a member of 30 MB of zeros, under 1 MB gzipped, is refused at a cap of 1 MiB."""
+        p = self.path('new.json.gz')
+        with open(p, 'rb') as f:
+            data = f.read()
+        h, hn = bundle.index(p)
+        o, n = bundle.offsets(p)[2]
+        bomb = bundle.member(b'0' * (30 << 20))
+        self.assertLess(len(bomb), 1 << 20)
+        es = [dict(x, offset=x['offset'] + len(bomb) - n) if x['offset'] > o else
+              dict(x, length=len(bomb)) if x['offset'] == o else x for x in h['entries']]
+        q = os.path.join(self.d, 'bomb.json.gz')
+        with open(q, 'wb') as f:
+            f.write(bundle.head_member({}, [dict(x, offset=x['offset'] - hn) for x in es]) + data[hn:o] + bomb +
+                    data[o + n:])
+        with mock.patch.object(bundle, 'MAX_WITNESS', 1 << 20):
+            for k, run in enumerate((lambda out: bundle.unpack(q, out, ['2']), lambda out: list(bundle.entries(q)))):
+                out = os.path.join(self.d, 'out-bomb%d' % k)
+                with self.assertRaisesRegex(ValueError, r'icarm2.* is larger than 1\.04858 MB uncompressed'):
+                    run(out)
+                self.assertEqual(os.listdir(out) if os.path.isdir(out) else [], [])
+            with self.assertRaisesRegex(ValueError, 'the bomb is larger than'):
+                bundle.take([bomb], '0' * 64, None, False, 'the bomb')
+            self.assertEqual(bundle.unpack(p, os.path.join(self.d, 'ok'), ['2']),
+                             [os.path.join(self.d, 'ok', 'icarm2.witness.json.gz')])
+        with mock.patch.object(bundle, 'MAX_INDEX', 100):
+            with self.assertRaisesRegex(ValueError, 'The first member of .*new.json.gz is larger than'):
+                bundle.index(p)
 
 if __name__ == '__main__':
     unittest.main()

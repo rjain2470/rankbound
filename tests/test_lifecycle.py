@@ -343,7 +343,7 @@ class TestCore(unittest.TestCase):
         """Exact: the CLI's command as typed; the API's call with its work folder, cores, hours and budget."""
         cmd = "rankbound bound 0,0,1,-1,0 --r 1 --uncond --dir work --cores 4 --budget 2"
         self.assertEqual(self.req(options={'command': cmd}).resume_command(), cmd)
-        r = self.req(options={'r': 1, 'uncond': True, 'cores': 4, 'max_hours': 0.5, 'budget': 2.0, 'compute': False},
+        r = self.req(options={'r': 1, 'uncond': True, 'cores': 4, 'max_hours': 0.5, 'budget': 2.0},
                      hypothesis=UNCONDITIONAL, lower=LowerBound(1, False), output='/runs/w')
         self.assertEqual(r.resume_command(), "rankbound([0, 0, 1, -1, 0], r=1, uncond=True, cores=4, max_hours=0.5, "
                                              "budget=2.0, workdir='/runs/w')")
@@ -582,8 +582,8 @@ class TestEntryPoints(unittest.TestCase):
     def test_api_cli_equivalent(self):
         """Rankbound() and `rankbound bound` take one path: the same route, record and verdict."""
         import rankbound
-        api = rankbound.rankbound(E25, compute=True, workdir=os.path.join(self.d, 'api', '0_0_0_-1_0'))
-        rc, lines = self.cli(','.join(map(str, E25)), '--compute', '--json', '--dir', os.path.join(self.d, 'cli'))
+        api = rankbound.rankbound(E25, workdir=os.path.join(self.d, 'api', '0_0_0_-1_0'))
+        rc, lines = self.cli(','.join(map(str, E25)), '--json', '--dir', os.path.join(self.d, 'cli'))
         self.assertEqual(rc, 0)
         j = lines[-1]
         self.assertEqual((api.rank_bound, api.grh, api.checked, api.verification, api.origin),
@@ -606,10 +606,10 @@ class TestEntryPoints(unittest.TestCase):
         from rankbound import descent
         w = os.path.join(self.d, 'w')
         with mock.patch.object(runner.shutil, 'which', return_value=None):
-            first = rankbound.rankbound(E25, compute=True, workdir=w)
+            first = rankbound.rankbound(E25, workdir=w)
         self.assertEqual((first.checked, first.verification), (None, 'unavailable'))
         with mock.patch.object(descent.Descent, 'prove', side_effect=AssertionError('proved again')):
-            again = rankbound.rankbound(E25, compute=True, workdir=w)
+            again = rankbound.rankbound(E25, workdir=w)
         self.assertEqual((again.checked, again.verification, again.origin), (True, 'accepted', 'resumed'))
         self.assertEqual(again.rank_bound, first.rank_bound)
 
@@ -621,11 +621,11 @@ class TestEntryPoints(unittest.TestCase):
         w = os.path.join(self.d, 'w')
         with mock.patch.object(runner, 'verify', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
-                rankbound.rankbound(E25, compute=True, workdir=w)
+                rankbound.rankbound(E25, workdir=w)
         self.assertIsNotNone(runtime.load(w, runner.PROOF))
         self.assertIsNone(runtime.read_json(os.path.join(w, 'run.json'))['result'])
         with mock.patch.object(descent.Descent, 'prove', side_effect=AssertionError('proved again')):
-            res = rankbound.rankbound(E25, compute=True, workdir=w)
+            res = rankbound.rankbound(E25, workdir=w)
         self.assertEqual((res.checked, res.origin), (True, 'resumed'))
         self.assertEqual(runtime._CHILDREN, set())
 
@@ -633,20 +633,20 @@ class TestEntryPoints(unittest.TestCase):
         import rankbound
         w = os.path.join(self.d, 'w')
         with self.assertRaises(Stopped) as e:
-            runner.bound(E25, compute=True, workdir=w, cores=2, max_hours=1.5,
+            runner.bound(E25, workdir=w, cores=2, max_hours=1.5,
                          clock=runtime.Budget.for_run(seconds=0))
-        self.assertEqual(e.exception.resume, 'rankbound([0, 0, 0, -25, 0], compute=True, cores=2, max_hours=1.5, '
+        self.assertEqual(e.exception.resume, 'rankbound([0, 0, 0, -25, 0], cores=2, max_hours=1.5, '
                                              'workdir=%r)' % os.path.abspath(w))
-        self.assertTrue(rankbound.rankbound(E25, compute=True, workdir=w).checked)
+        self.assertTrue(rankbound.rankbound(E25, workdir=w).checked)
 
     def test_cli_stopped_and_mismatch(self):
         w = os.path.join(self.d, 'cli')
-        rc, _ = self.cli('0,0,0,-25,0', '--compute', '--dir', w, '--max-hours', '0')
+        rc, _ = self.cli('0,0,0,-25,0', '--dir', w, '--max-hours', '0')
         self.assertEqual(rc, 3)                     # stopped at the time limit: exit 3, resumable
         self.assertIsNone(runtime.read_json(os.path.join(w, '0_0_0_-25_0', 'run.json'))['result'])
         import rankbound
         with self.assertRaises(core.RankboundError):        # the folder holds another request
-            rankbound.rankbound([0, 0, 0, -1, 0], compute=True, workdir=os.path.join(w, '0_0_0_-25_0'))
+            rankbound.rankbound([0, 0, 0, -1, 0], workdir=os.path.join(w, '0_0_0_-25_0'))
 
 
 if __name__ == '__main__':

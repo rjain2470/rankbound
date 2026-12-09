@@ -13,15 +13,15 @@ For curves with 2-torsion, `rankbound` bounds the rank unconditionally by descen
 
 ## Database
 
-The database covers the 8,512 curves of ICARM's [Elliptic Curve Rank Leaderboard](https://elliptic-rank.icarm.cloud/) submitted before 2026-12-01 00:00 UTC.
+The database covers the 8,815 curves of ICARM's [Elliptic Curve Rank Leaderboard](https://elliptic-rank.icarm.cloud/) submitted before 2026-12-08 00:00 UTC.
 For each curve, it gives the rank lower bound $r$ from ICARM's points, an upper bound $S$, and whether
-$\mathrm{rank}~E(\mathbb{Q}) = r$ is proved. For the 4,512 curves with rational 2-torsion, the bound is unconditional,
+$\mathrm{rank}~E(\mathbb{Q}) = r$ is proved. For the 4,537 curves with rational 2-torsion, the bound is unconditional,
 and every one is sharp.
 
-For the 4,000 curves without rational 2-torsion, the bound assumes the GRH. Here, 3,994 have a sharp proven rank, one (#442) has
-a non-sharp upper bound, and five were not bounded. Of the five, #289 and #8503 had a
+For the 4,278 curves without rational 2-torsion, the bound assumes the GRH. Here, 4,273 have a sharp proven rank, one (#442) has
+a non-sharp upper bound, and four were not bounded. Of the four, #289 had a
 discriminant too large to be factored, #374 and #443 gave too few relations, and the cubic field of #568 has a coefficient
-too large for the siever. Sharp upper bounds are obtained for the rank of every curve on ICARM of rank at least 20 other than #8503, so
+too large for the siever. Sharp upper bounds are obtained for the rank of every curve on ICARM of rank at least 20, so
 their ranks are proven exact under the GRH.
 
 For each curve, we store a *witness*, or a JSON file proving its rank upper bound. For curves with rational 2-torsion,
@@ -61,6 +61,19 @@ make build
 make test
 pip install .
 ```
+
+To reproduce the database's results, pin both the code and the record. For example, for
+version 3.2, whose record has the DOI 10.5281/zenodo.24984593,
+
+```
+pip install git+https://github.com/rjain2470/rankbound@v3.2
+rankbound fetch 3862 --record 10.5281/zenodo.24984593
+rankbound check witnesses/icarm3862.witness.json.gz
+```
+
+installs the checker that verified the database (hash `b8d6db86468ca9d4`, printed with every verdict), downloads the
+witness of #3862 from that version of the record and checks it. The database's witnesses were checked with PARI/GP
+2.17.2, Python 3.11 and gcc 13.4.
 
 ## Quickstart
 

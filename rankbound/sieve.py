@@ -849,15 +849,18 @@ def cost_key(history):
     return 'cost_ch' if full and all(x.get('cost_ch') for x in full) else 'relations'
 
 
-def decide(history, target, rank=None):
+def decide(history, target, rank=None, norm=None):
     """Return 'goal', 'exact', 'plateau' or None (go on) after a check; rank maps G to the rank bound.
 
-    'exact' means the characters' lower bound leaves no better rank bound.
+    'exact' means the characters' lower bound leaves no better rank bound. k <= norm (the certified solve's k, at most
+    G) is a goal too: the norm-kernel bound is then already least.
     """
     e = history[-1] if history else {}
     if e.get('bound') is None:
         return None
     if target is not None and e['bound'] <= target:
+        return 'goal'
+    if norm is not None and e.get('k') is not None and e['k'] <= norm:
         return 'goal'
     if rank is not None and e.get('lb') is not None and rank(e['bound']) <= rank(e['lb']):
         return 'exact'
@@ -1243,6 +1246,8 @@ class Solver:
     late_need = None              # a late solve: f2elim's estimate of its seconds (0: unknown)
     had = None                    # the seconds the last solve had when it started (None: no limit)
     solve_kw = {}                 # whether the last solve had characters, and its dense limits: _keep records them
+    kstop = None                  # the route's norm-kernel stop: .target, .k(solve, M), .bound(k); None: G alone
+    last_k = None                 # the certified solve's k, when kstop measures it
 
     def __init__(self, S, F, small, prm, norm=None):
         self.S, self.prm, self.F = S, prm, F
@@ -1274,6 +1279,13 @@ class Solver:
         V = cls(S, F, fld.load_small(S.path), prm, norm)
         V.threads = threads
         return V
+
+    def k_of(self, r, M=None):
+        """Return the solve r's k, or None where it cannot matter: no kstop or target, or G alone reaches it."""
+        ks = self.kstop
+        if ks is None or ks.target is None or r.bound is None or r.bound <= ks.target:
+            return None
+        return ks.k(r, self.M if M is None else M)
 
     def in_order(self):
         """Yield the slice names in load order: outside the schedule, then finished at the start, then the rest.
@@ -1326,7 +1338,7 @@ class Solver:
     def decide(self):
         """Return decide() with the stop target."""
         t = self.stop_at if self.stop_at is not None else (self.target if self.goal_stop else None)
-        return decide(self.hist, t, lambda g: g)
+        return decide(self.hist, t, lambda g: g, None if self.kstop is None else self.kstop.target)
 
     def check(self, work, dry=False):
         """Run one check and return 'goal', 'exact', 'plateau', 'late' or None.
@@ -1390,22 +1402,27 @@ class Solver:
             self._record(r, t, dict(e, dense_MB=r.dense_mb, killed=r.killed, disk=r.disk))
             raise RankboundError(too_dense_text(r, self.S.path))
         if r.bound is not None:
-            self._keep(r, work, keep)
+            self._keep(r, work, keep, self.k_of(r))
             e.update({'bound': r.bound, 'dimV': r.dimV, 'rank': r.rank, 'pivots': r.pivots, 'dense_s': r.dense_s})
+            if self.last_k is not None:     # the certified solve's: a stop on it is the witness's bound
+                e.update({'k': self.last_k, 'S_norm': self.kstop.bound(self.last_k)})
             if r.crank is not None:
                 e.update({'crank': r.crank, 'lb': r.crank - linalg.units_rank(self.F)})
                 if e['lb'] > r.bound:       # impossible under GRH: a fault in the characters, so unused
                     DETAIL.info(text('chars_high'))
                     e['lb'] = None
-            DETAIL.info('{:,} relations: G <= {}, rank <= {} so far (aim: rank <= {}){}.'.format(
-                self.nrel, r.bound, self.rank(r.bound), self.rank(self.target),
+            DETAIL.info('{:,} relations: G <= {}{}, rank <= {} so far (aim: rank <= {}){}.'.format(
+                self.nrel, r.bound, '' if 'k' not in e else ', k <= %d' % e['k'],
+                min(self.rank(r.bound), e.get('S_norm', math.inf)), self.rank(self.target),
                 '' if e.get('lb') is None else ', characters G >= %d' % e['lb']))
         self._record(r, t, e)
         return None
 
-    def _keep(self, r, work, keep):
-        """Keep r as the solve to certify if its bound is the best; the first such has the smallest witness."""
-        if self.last is not None and r.bound >= self.last.bound:
+    def _keep(self, r, work, keep, k=None):
+        """Keep r as the solve to certify if its bound is the best, or equal with a smaller k; the first such has the
+        smallest witness."""
+        if self.last is not None and (r.bound > self.last.bound or r.bound == self.last.bound and (
+                k is None or self.last_k is None or k >= self.last_k)):
             return
         best = os.path.join(work, 'best')
         runtime.invalidate(work, 'best')
@@ -1419,7 +1436,7 @@ class Solver:
                 kw = self.solve_kw      # so the certify solves alike and reuses the record
                 solve = {'chars': bool(kw.get('chars')), 'dense_s': kw.get('dense_s'), 'dense_cap_mb': kw.get('dense_cap_mb')}
                 write_json(best + '.json', dict(rec, keep=keep, shrunk=False, solve=solve), None)
-        self.last = r
+        self.last, self.last_k = r, k
         self.last_rows = len(self.M.rows)
         runtime.write_bytes(os.path.join(work, 'order.txt'), ''.join(n + '\n' for n in self.order).encode())
         self.S.commit_best(work)
@@ -1441,10 +1458,11 @@ class Solver:
             if r.late is not None:
                 say('late')
                 raise Stopped(self.S.path)
-            if r.bound == self.last.bound:
+            k = self.k_of(r, P)
+            if r.bound == self.last.bound and (self.last_k is None or k <= self.last_k):    # the same bounds
                 self.last = None
                 self.solve_kw = {}
-                self._keep(r, work, keep)
+                self._keep(r, work, keep, k)
                 self.last_rows = len(P.rows)
                 break
         if os.path.exists(path):
@@ -1508,7 +1526,8 @@ def shard_list(ks):
     return 'Shards %s and %d are' % (', '.join(map(str, ks[:-1])), ks[-1])
 
 
-def sieve_run(state, jobs=1, shard=(0, 1), budget=None, window=None, meter=None, redecide=False, norm=None):
+def sieve_run(state, jobs=1, shard=(0, 1), budget=None, window=None, meter=None, redecide=False, norm=None,
+              kstop=None):
     """Sieve the slices j = k mod n of the schedule; return (outcome or None, Solver or None).
 
     A check that would not end in this run is left pending as the next run's only work, so no run sieves past a pending
@@ -1548,7 +1567,7 @@ def sieve_run(state, jobs=1, shard=(0, 1), budget=None, window=None, meter=None,
             nxt = next_check(S.history(), prm)
             if solver:
                 V = Solver.of(S, F, prm, jobs, norm)
-                V.budget = b
+                V.budget, V.kstop = b, kstop
             sched = (x for x in schedule(prm) if x[0] % n == k)
             tally = {'done': 0}
             polled = 0.0

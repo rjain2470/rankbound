@@ -54,11 +54,11 @@ class TestSharedFolder(unittest.TestCase):
             self.assertEqual(st['result_key'], st['key'])
             for c in (self.A, self.B):
                 if tuple(c[0]) == ainvs:
-                    res = rankbound(c[0], r=c[1], workdir=folder, compute=True)
+                    res = rankbound(c[0], r=c[1], workdir=folder)
                     self.assertEqual(res.rank_bound, bound[ainvs])
                     self.assertTrue(res.checked)
                 else:
-                    self.assertRaises(RankboundError, rankbound, c[0], r=c[1], workdir=folder, compute=True)
+                    self.assertRaises(RankboundError, rankbound, c[0], r=c[1], workdir=folder)
 
     def test_mismatched_record(self):
         """The state once observed (B's key, A's checked result) is refused, never returned."""

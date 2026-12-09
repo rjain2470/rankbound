@@ -432,7 +432,7 @@ class TestCertifyReuse(unittest.TestCase):
         cls.dir = os.path.join(cls.tmp, 'run')
         with mock.patch.object(selmer.Job, 'witness', side_effect=Stopped(cls.dir)):
             try:
-                rankbound(E37, compute=True, workdir=cls.dir)
+                rankbound(E37, workdir=cls.dir)
             except Stopped:
                 pass
 
@@ -488,7 +488,7 @@ class TestShortCurveList(unittest.TestCase):
 
     def run_list(self, curves, root):
         from rankbound import runner
-        it = next(runner.each(runner.Ask(compute=True, root=root, cores=1), curves=curves))
+        it = next(runner.each(runner.Ask(root=root, cores=1), curves=curves))
         self.assertIsNone(it.error or it.stopped)
         return it.result
 

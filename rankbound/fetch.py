@@ -1,11 +1,12 @@
 """`rankbound fetch`: one witness of the database's Zenodo record, read from its byte range in its bundle.
 
 The record's table (icarm.tsv) gives each curve's bundle, the byte range of its witness file there (one gzip member:
-the gzipped file) and the sha256 of the witness: the table, the bundle's index and that range are downloaded.  RANKBOUND_ZENODO_API replaces Zenodo's
+the gzipped file) and the sha256 of the witness: the table, the bundle's index and that range are downloaded.  In a
+clone of the repository, a record of the clone's version must also give the sha256 of witnesses.tsv.  RANKBOUND_ZENODO_API replaces Zenodo's
 API, for a mirror or a test server.
 """
 import csv, hashlib, http.client, io, json, os, re, urllib.error, urllib.parse, urllib.request
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import bundle
 from .core import VERSION
@@ -16,6 +17,7 @@ TABLE = 'icarm.tsv'
 TIMEOUT = 60                    # seconds without an answer before a download fails
 TRIES = 4
 MAX_META, MAX_TABLE = 16 << 20, 256 << 20
+SHIPPED = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'witnesses.tsv')   # in a clone
 RECORD = re.compile(r'(?:(?:https?://)?(?:dx\.)?doi\.org/)?(?:10\.5281/zenodo\.)?([0-9]+)', re.I)
 ID = re.compile(r'(?:icarm|#)?([0-9]+)', re.I)
 
@@ -107,11 +109,21 @@ def table(meta: Dict[str, Any]) -> Tuple[Any, list]:
     return rows.fieldnames or [], list(rows)
 
 
+def shipped(icarm_id: str) -> List[str]:
+    """Return the sha256 of each witness of the curve icarm_id in this package's witnesses.tsv ([] without it)."""
+    if not os.path.isfile(SHIPPED):
+        return []
+    with open(SHIPPED, newline='', encoding='utf-8') as f:
+        return [r['sha256'] for r in csv.DictReader(f, delimiter='\t')
+                if r.get('icarm_id') == icarm_id and r.get('sha256')]
+
+
 def fetch(icarm_id: str, folder: str, rec: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
     """Write the witness of the curve icarm_id from the record into folder; return (its path, the record's metadata).
 
     Only the table, the bundle's index (its first member) and the witness's byte range are downloaded; the witness's
-    sha256 is checked against its entry's and the table's.  Raise ValueError if the record's table has no byte offsets
+    sha256 is checked against its entry's and the table's, and against witnesses.tsv's when this package has that
+    table and the record is of this package's version (another version's witnesses can differ).  Raise ValueError if the record's table has no byte offsets
     (rankbound 3.0's bundles: download the bundle and use `rankbound unpack`)."""
     meta = record(rec)
     name = 'record %s%s' % (meta['id'], ' (version %s)' % meta['metadata']['version']
@@ -151,6 +163,11 @@ def fetch(icarm_id: str, folder: str, rec: Optional[str] = None) -> Tuple[str, D
     if (e['name'], e['offset'], e['length'], e['sha256']) != (row.get('name'), off, n, row.get('sha256')):
         raise ValueError("The entry of curve #%s in the index of %s is not the table's (its name, byte range or "
                          "sha256)." % (icarm_id, row['file']))
+    version = meta['metadata'].get('version') if isinstance(meta.get('metadata'), dict) else None
+    known = shipped(icarm_id) if str(version) == '.'.join(VERSION.split('.')[:2]) else []
+    if known and e['sha256'] not in known:
+        raise ValueError("The witness of curve #%s in %s has the sha256 %s, and this package's witnesses.tsv gives %s."
+                         % (icarm_id, name, e['sha256'], ' or '.join(known)))
     where = '%s (the witness of %s, bytes %d-%d) of %s' % (row['file'], e['name'], off, off + n - 1, name)
     data = get(url, 'curve #%s' % icarm_id, n, start=off)
     os.makedirs(folder, exist_ok=True)

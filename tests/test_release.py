@@ -206,7 +206,7 @@ class TestIndex(unittest.TestCase):
         p = os.path.join(d, 'idx.tsv')
         with open(cv.WITNESSES) as f:
             head = f.readline()
-        line = lambda ub: '\t'.join(['x', '0', 'x.json', '0', ub, 'no', '', '', '', '[]', 'yes', '0,-1,1,0,0']) + '\n'
+        line = lambda ub: '\t'.join(['x', '0', 'x.json', '0', ub, 'no', '', '', '', '[]', 'yes', 'complex', '0,-1,1,0,0']) + '\n'
         with open(p, 'w') as f:
             f.write(head + line('5'))
         self.assertEqual(cv.table_row([0, -1, 1, 0, 0], p)['rank upper bound'], '5')
@@ -217,7 +217,7 @@ class TestIndex(unittest.TestCase):
         self.assertEqual(cv.table_row([0, -1, 1, 0, 0], p)['rank upper bound'], '3')
 
     def test_table_hit_is_no_new_proof(self):
-        res = rankbound.rankbound([0, -1, 1, 0, 0])
+        res = rankbound.lookup([0, -1, 1, 0, 0])
         j = res.to_json()
         self.assertEqual((res.known, res.origin, res.outcome, res.verification), (True, 'table', 'table', 'unavailable'))
         self.assertEqual((j['schema'], j['origin'], j['checked']), (core.RESULT_SCHEMA, 'table', None))
@@ -230,7 +230,7 @@ class TestAnalysis(unittest.TestCase):
         calls = []
         real = cv._torsion_group
         with mock.patch.object(cv, '_torsion_group', side_effect=lambda a: calls.append(list(a)) or real(a)):
-            res = rankbound.rankbound(E25, compute=True, workdir=os.path.join(tmpdir(self), 'w'))
+            res = rankbound.rankbound(E25, workdir=os.path.join(tmpdir(self), 'w'))
         self.assertEqual(res.verification, 'accepted')
         self.assertEqual(calls, [E25])
         # outside a request nothing is kept; a cached answer is a copy
@@ -265,10 +265,10 @@ class TestWorkflows(CLI, unittest.TestCase):
 
     def test_fresh_proof_fields(self):
         """rankbound(E): the bound, its hypothesis, the verification, the witness; the lower bound apart."""
-        res = rankbound.rankbound(E25, compute=True, workdir=os.path.join(self.d, 'w'))
+        res = rankbound.rankbound(E25, workdir=os.path.join(self.d, 'w'))
         self.assertEqual((res.rank_bound, res.hypothesis, res.verification, res.lower_bound), (1, 'none', 'accepted', None))
         self.assertTrue(os.path.isfile(res.witness))
-        rc, js, err = self.cli(','.join(map(str, E25)), '--compute', '--json', '--dir', os.path.join(self.d, 'c'))
+        rc, js, err = self.cli(','.join(map(str, E25)), '--json', '--dir', os.path.join(self.d, 'c'))
         self.assertEqual((rc, len(js)), (0, 1))
         j = js[0]
         self.assertEqual((j['outcome'], j['rank_bound'], j['hypothesis'], j['verification'], j['curve']),
@@ -276,7 +276,7 @@ class TestWorkflows(CLI, unittest.TestCase):
         self.assertIn('Witness:', err)                  # progress on stderr only
 
     def test_received_witness_checked_with_curve(self):
-        res = rankbound.rankbound(E25, compute=True, workdir=os.path.join(self.d, 'w'))
+        res = rankbound.rankbound(E25, workdir=os.path.join(self.d, 'w'))
         got = os.path.join(self.d, 'received.witness.json')
         shutil.copyfile(res.witness, got)
         env = dict(os.environ, PYTHONPATH=SRC)
@@ -290,7 +290,7 @@ class TestWorkflows(CLI, unittest.TestCase):
 
     def test_timeout_prints_resume(self):
         w = os.path.join(self.d, 'c')
-        argv = ['0,0,0,-25,0', '--compute', '--json', '--dir', w, '--max-hours', '0']
+        argv = ['0,0,0,-25,0', '--json', '--dir', w, '--max-hours', '0']
         rc, js, err = self.cli(*argv)
         self.assertEqual(rc, core.EXIT_STOPPED)
         self.assertEqual((js[-1]['outcome'], js[-1]['resume']), ('stopped', 'rankbound bound ' + ' '.join(argv)))
@@ -303,17 +303,17 @@ class TestWorkflows(CLI, unittest.TestCase):
         w = os.path.join(self.d, 'w')
         with mock.patch.object(descent.Descent, 'prove', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
-                rankbound.rankbound(E25, compute=True, workdir=w)
+                rankbound.rankbound(E25, workdir=w)
         self.assertEqual(runtime._CHILDREN, set())
-        self.assertTrue(rankbound.rankbound(E25, compute=True, workdir=w).checked)
+        self.assertTrue(rankbound.rankbound(E25, workdir=w).checked)
 
     def test_child_failure(self):
         from rankbound import descent
         w = os.path.join(self.d, 'c')
         with mock.patch.object(descent.Descent, 'prove', side_effect=RuntimeError('gp failed (exit 3).')):
-            rc, js, err = self.cli('0,0,0,-25,0', '--compute', '--json', '--dir', w)
+            rc, js, err = self.cli('0,0,0,-25,0', '--json', '--dir', w)
         self.assertEqual((rc, js[-1]['outcome'], js[-1]['error']), (1, 'failed', 'gp failed (exit 3).'))
-        rc, js, _ = self.cli('0,0,0,-25,0', '--compute', '--json', '--dir', w)
+        rc, js, _ = self.cli('0,0,0,-25,0', '--json', '--dir', w)
         self.assertEqual((rc, js[-1]['verification']), (0, 'accepted'))
 
     def test_full_disk(self):
@@ -322,11 +322,11 @@ class TestWorkflows(CLI, unittest.TestCase):
         w = os.path.join(self.d, 'c')
         full = OSError(errno.ENOSPC, 'No space left on device', os.path.join(w, 'proof.json'))
         with mock.patch.object(runner, 'save_proof', side_effect=full):
-            rc, js, err = self.cli('0,0,0,-25,0', '--compute', '--json', '--dir', w)
+            rc, js, err = self.cli('0,0,0,-25,0', '--json', '--dir', w)
         self.assertEqual((rc, js[-1]['outcome']), (1, 'failed'))
         self.assertIn('No space left on the device', js[-1]['error'])
         self.assertIn('run the same command again', err)
-        rc, js, _ = self.cli('0,0,0,-25,0', '--compute', '--json', '--dir', w)
+        rc, js, _ = self.cli('0,0,0,-25,0', '--json', '--dir', w)
         self.assertEqual((rc, js[-1]['verification']), (0, 'accepted'))
 
     def test_interrupted_publication(self):
@@ -335,9 +335,9 @@ class TestWorkflows(CLI, unittest.TestCase):
         w = os.path.join(self.d, 'w')
         with mock.patch.object(runtime.RunStore, 'publish', side_effect=KeyboardInterrupt):
             with self.assertRaises(KeyboardInterrupt):
-                rankbound.rankbound(E25, compute=True, workdir=w)
+                rankbound.rankbound(E25, workdir=w)
         with mock.patch.object(descent.Descent, 'prove', side_effect=AssertionError('proved again')):
-            res = rankbound.rankbound(E25, compute=True, workdir=w)
+            res = rankbound.rankbound(E25, workdir=w)
         self.assertEqual((res.verification, res.origin), ('accepted', 'resumed'))
 
     def test_mixed_batch_json(self):
@@ -352,7 +352,7 @@ class TestWorkflows(CLI, unittest.TestCase):
                 raise RuntimeError('a child failed.')
             return real(self_, curve, *a, **k)
         with mock.patch.object(descent.Descent, 'prove', prove):
-            rc, js, err = self.cli('--curves', lst, '--compute', '--json', '--dir', os.path.join(self.d, 'b'))
+            rc, js, err = self.cli('--curves', lst, '--json', '--dir', os.path.join(self.d, 'b'))
         self.assertEqual(rc, 1)
         by = {j['name']: j for j in js}                 # (a list's names: curve + id)
         self.assertEqual((by['curvegood']['outcome'], by['curvegood']['verification']), ('completed', 'accepted'))
@@ -365,9 +365,9 @@ class TestPreflight(CLI, unittest.TestCase):
         with mock.patch.object(runner, 'NATIVE', ('no_such_program',)), \
                 mock.patch.object(cv, 'from_ainvs', side_effect=AssertionError('work before preflight')):
             with self.assertRaises(core.Unprepared) as e:
-                rankbound.rankbound(E25, compute=True, workdir=os.path.join(d, 'w'))
+                rankbound.rankbound(E25, workdir=os.path.join(d, 'w'))
             self.assertIn('make build', str(e.exception))
-            rc, js, err = self.cli('0,0,0,-25,0', '--compute', '--json', '--dir', d)
+            rc, js, err = self.cli('0,0,0,-25,0', '--json', '--dir', d)
         self.assertEqual((rc, js[-1]['outcome']), (1, 'failed'))
         self.assertIn('make build', js[-1]['error'])
 
@@ -379,7 +379,7 @@ class TestPreflight(CLI, unittest.TestCase):
         self.addCleanup(os.chmod, ro, 0o700)
         with mock.patch.object(cv, 'from_ainvs', side_effect=AssertionError('work before preflight')):
             with self.assertRaises(core.Unprepared) as e:
-                rankbound.rankbound(E25, compute=True, workdir=os.path.join(ro, 'w'))
+                rankbound.rankbound(E25, workdir=os.path.join(ro, 'w'))
         self.assertIn('Choose another with workdir=.', str(e.exception))      # the API's word
 
     def test_no_gp_said(self):

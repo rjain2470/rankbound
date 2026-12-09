@@ -266,7 +266,7 @@ class TestCurve(unittest.TestCase):
         """rankbound() on E15 factors the C15 (factor.json), proves rank <= 0, and returns the conductor (= PARI's
         ellglobalred); with ecm_hours=0 the 600 s of 1.0 factor it in CURVE_GP, with no factor step (sieve=True)."""
         with tempfile.TemporaryDirectory() as d:
-            res = rankbound(E15, workdir=os.path.join(d, 'w'), compute=True)
+            res = rankbound(E15, workdir=os.path.join(d, 'w'))
             self.assertEqual((res.rank_bound, res.checked), (0, True))
             N = run_gp('print(ellglobalred(ellinit([%d, %d]))[1]);' % tuple(E15)).strip()
             self.assertEqual(res.conductor, N)
@@ -274,7 +274,7 @@ class TestCurve(unittest.TestCase):
             self.assertEqual(st['numbers'][str(C15)]['status'], 'split')
             with open(os.path.join(res.workdir, 'curve.json')) as f:
                 self.assertEqual(json.load(f)['bad_primes'], ['2', '11', '17331101', '35497001'])
-            res0 = rankbound(E15, workdir=os.path.join(d, 'w0'), ecm_hours=0, compute=True)
+            res0 = rankbound(E15, workdir=os.path.join(d, 'w0'), ecm_hours=0)
             self.assertEqual(res0.rank_bound, 0)
             self.assertFalse(os.path.exists(os.path.join(res0.workdir, 'factor.json')))
             for bad in (-1, float('nan'), float('inf'), True, '1'):
@@ -360,7 +360,7 @@ class TestFinishedFolder(unittest.TestCase):
 
 class TestTable(unittest.TestCase):
     def test_known(self):
-        """witnesses.tsv: the columns torsion and GRH; a row with GRH "no" is stated unconditionally."""
+        """witnesses.tsv: the columns torsion, GRH and cubic field; a row with GRH "no" is stated unconditionally."""
         from rankbound import curve as cv
         row = {cv.COL_UB: '1', cv.COL_LB: '1', cv.COL_EQ: 'yes', cv.COL_GRH: 'no', cv.COL_TOR: '[2, 2]'}
         self.assertEqual(cv.table_statement(row), 'rank E(Q) = 1 unconditionally')
@@ -369,10 +369,14 @@ class TestTable(unittest.TestCase):
         with open(cv.WITNESSES) as f:
             head = f.readline().rstrip('\n').split('\t')
             rows = [dict(zip(head, l.rstrip('\n').split('\t'))) for l in f]
-        self.assertEqual(head[-3:], ['torsion', 'GRH', 'minimal model'])
+        self.assertEqual(head[-4:], ['torsion', 'GRH', 'cubic field', 'minimal model'])
         self.assertEqual({r['GRH'] for r in rows if r['file']}, {'yes', 'no'})
         two = lambda t: any(int(x) % 2 == 0 for x in t.strip('[]').split(',') if x.strip())
         self.assertTrue(all((r['GRH'] == 'no') == two(r['torsion']) for r in rows if r['file']))
+        self.assertTrue(all((r['cubic field'] == '-') == two(r['torsion']) for r in rows))
+        field = {r['icarm_id']: r['cubic field'] for r in rows}      # signatures (3,0) and (1,1) from the witnesses
+        self.assertEqual([field[i] for i in ('4239', '8351', '6534', '6782', '8329')],
+                         ['totally real'] * 2 + ['complex'] * 3)
         self.assertEqual(cv.table_row(['1', '0', '1', '4', '-6'])['GRH'], 'no')            # 14a1 = ICARM #865
         self.assertEqual(cv.table_row(['0', '-1', '1', '0', '0'])['torsion'], '[5]')       # 11a3
 

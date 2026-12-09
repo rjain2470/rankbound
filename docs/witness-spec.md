@@ -4,7 +4,7 @@
 |---|---|
 | Specification version | 1 |
 | Witness kinds | the 2-isogeny witness and the Selmer witness, with their identifiers in [Section 9](#9-versioning) |
-| Reference checker | `rankbound/check/`, checker hash `b8d6db86468ca9d4`, with PARI/GP 2.17.4 |
+| Reference checker | `rankbound/check/`, checker hash `b8d6db86468ca9d4`, with PARI/GP 2.17 or later; the database's verdicts used PARI/GP 2.17.2 |
 
 ## Abstract
 
@@ -60,9 +60,10 @@ This section is informative. A checker reads the file and checks the form of eve
 minimal model, the torsion subgroup and the root number of the curve and compares them with the values the witness
 records, and it computes the local images and classes, which a witness does not store. Every number in the witness's
 claims must equal the value the checker computes. Finally, the checker builds the statement of the theorem proved from
-the values it has verified, and compares it with the witness's `statement`. An accepted witness therefore proves
-exactly the statement it carries, under the hypothesis that the statement names, provided that the trusted base
-([Section 10.2](#102-trusted-base)) is correct.
+the values it has verified, and compares it with the witness's `statement`. An accepted witness therefore proves the
+upper bound of the statement it carries, under the hypothesis that the statement names, provided that the trusted base
+([Section 10.2](#102-trusted-base)) is correct. It proves the lower bound $r$ only when it gives the points
+([Section 4.3](#43-the-rank-lower-bound)).
 
 ## 2. Conventions
 
@@ -261,8 +262,8 @@ following cases that applies holds.
    when the Legendre symbol of $X - \varepsilon$ mod $p$ is $-1$, or, when that symbol is 0, when the Legendre symbol
    of $`T_a'(\varepsilon)`$ is $-1$. These are the Kummer maps of the 2-isogenies mod $p$.
 
-In the cited form, $r$ is cited and not proved. In both forms, a witness whose bound proved is less than $r$ is
-invalid.
+In the cited form, $r$ is the claim of its source, and the witness does not prove it. In both forms, a witness whose
+bound proved is less than $r$ is invalid.
 
 ### 4.4 The statement
 
@@ -284,7 +285,8 @@ The choices in the grammar are fixed as follows.
   `Assuming the GRH, we have that` when `hypothesis` is `"GRH"`, and `We have that` when it is `"none"`.
 - The ending is present exactly when `rank_lower_bound` is present and the bound proved equals $r$ with $r > 0$. Its
   plural `s` is present exactly when $r > 1$.
-- The part `cited` is present exactly when `rank_lower_bound` has the cited form.
+- The part `cited` is present exactly when `rank_lower_bound` has the cited form. The equality in the ending then
+  rests on the source, as the witness proves only the upper bound.
 
 For example, `Unconditionally, rank E(Q) <= 0.` and `Assuming the GRH, we have that rank E(Q) <= 30. As E(Q) has 30
 independent rational points (ICARM; not proved in this witness), we therefore have rank E(Q) = 30.` are statements.
@@ -452,7 +454,7 @@ reports. A step that fails gives the verdict `rejected`, except where the step s
 
 ### 5.6 Result
 
-The bound proved is `claims.S`, and the statement holds unconditionally.
+The bound proved is `claims.S`, and it holds unconditionally.
 
 ## 6. The Selmer witness
 
@@ -471,7 +473,7 @@ $`\dim \mathrm{Sel}_2(E)`$ inside $K(S, 2)$. The class group is controlled under
 | `field.bound.type` | str | yes | `"BDF"` or `"minkowski"` |
 | `field.bound.B` | int+ | yes | $B$, with $B > 1$ |
 | `field.bound.ns` | int | yes | $`n_s`$ |
-| `weierstrass` | list of 4 nums | yes | the coefficients of $T$ from low to high degree, `[16b6, 8b4, b2, "1"]`; the order `["1", b2, 8b4, 16b6]` is also read |
+| `weierstrass` | list of 4 nums | yes | the coefficients of $T$ from low to high degree, `[16b6, 8b4, b2, "1"]`; the order `["1", b2, 8b4, 16b6]` is also read. A list is read from high to low degree exactly when its first entry is `"1"` and its last is not. This is unambiguous, since the entry that is $`16b_6`$ in one order is the leading coefficient 1 in the other, and $`16b_6`$ is a multiple of 16 |
 | `theta` | list of 3 rats | yes | $`[q_0, q_1, q_2]`$, with $`\theta = q_0 + q_1\alpha + q_2\alpha^2`$ |
 | `s_primes` | list of smalls | yes | the primes of $S$, each once |
 | `s_dropped` | list of pairs | no | $`[p, c_p]`$ for each bad prime left out of $S$ |
@@ -741,8 +743,8 @@ stops. After a failure in step 9, 13 or 14, it stops at once.
 ### 6.9 Result
 
 The bound proved is `claims.S_ctp` when the witness has a Cassels–Tate section, and `claims.S` otherwise. When
-`hypothesis` is `"GRH"`, the statement holds under the GRH for the Dedekind zeta functions of the unramified quadratic
-extensions of $K$ ([algorithms.md](algorithms.md#the-grh)). When it is `"none"`, the statement holds unconditionally.
+`hypothesis` is `"GRH"`, the bound proved holds under the GRH for the Dedekind zeta functions of the unramified
+quadratic extensions of $K$ ([algorithms.md](algorithms.md#the-grh)). When it is `"none"`, it holds unconditionally.
 
 ## 7. Verdicts
 
@@ -750,10 +752,10 @@ A checker gives each witness one of four verdicts.
 
 | verdict | meaning | consequence |
 |---|---|---|
-| `accepted` | Every check that applies to the witness passed. | The statement holds, under the hypothesis it names, provided that the trusted base ([Section 10.2](#102-trusted-base)) is correct. |
+| `accepted` | Every check that applies to the witness passed. | $`\mathrm{rank}~E(\mathbb{Q})`$ is at most the bound proved, under the hypothesis that the statement names, provided that the trusted base ([Section 10.2](#102-trusted-base)) is correct. When `r_proved` is true in the verdict, that is, when `rank_lower_bound` has the proved form or $r = 0$, $`\mathrm{rank}~E(\mathbb{Q}) \ge r`$ as well, and the rank is $r$ when the bound proved is $r$. A cited $r$ is the claim of its source, which the verdict does not prove. |
 | `rejected` | A check failed, the file is not a witness with a known identifier, or the witness is for a curve other than the one given with `--curve`. | The witness does not prove its statement. The verdict does not imply anything about the curve. |
 | `limit` | The witness exceeds a resource limit and was not checked. | The verdict does not decide anything. |
-| `error` | The checker could not run, for example without PARI/GP 2.17 or later, or with a `check` program that was not built from `check.c` as distributed. | The verdict does not decide anything. |
+| `error` | The checker could not run, for example without PARI/GP 2.17 or later, or with a program `check` that does not print the sha256 of `check.c`. | The verdict does not decide anything. |
 
 The reference checker fails closed. It accepts a witness only when every check passed and the checks `claims` and
 `statement` were among them. A check that it expected and that PARI/GP did not report counts as failed. Anything it
@@ -764,7 +766,9 @@ The command `rankbound check` exits with status 0 when every witness is accepted
 if a witness was rejected, else with status 4 if a witness gave `error`, and else with status 3. Status 2 indicates a
 usage error, such as a file that cannot be opened. With `--json`, the command prints one JSON object per witness,
 containing the verdict, the reason, both hashes, the checker hash, the version of PARI/GP, the bound proved and every
-check made.
+check made. Its key `deploy` is the first word of a file `VERSION` at the top of the tree that holds the checker, two
+folders above `rankbound/check/`, and `-` when that file is absent or empty. It names a deployed copy of the checker,
+and it does not affect the verdict.
 
 ## 8. Resource limits
 
@@ -845,7 +849,10 @@ A witness is untrusted input, and the reference checker bounds what a witness ca
 ### 10.2 Trusted base
 
 An `accepted` verdict relies on the following components, and does not rely on the prover. The checker is the folder
-`rankbound/check/`, and its hash covers its four files exactly.
+`rankbound/check/`, and its hash covers its four files exactly. The command `rankbound check` enters through
+`rankbound/__init__.py` and `rankbound/__main__.py`, outside the hash. The first loads the prover's modules only when
+one of its names is used, and the second runs the checker for `check` before it imports the prover's command line, so
+that a check does not run prover code.
 
 - PARI/GP 2.17 or later, in particular the following functions.
   - For the field: `nfinit`, `nfcertify`, `nfisisom`, `nfroots`, `idealprimedec`, `idealval`, `idealhnf`, `idealpow`,
@@ -865,7 +872,11 @@ An `accepted` verdict relies on the following components, and does not rely on t
   arithmetic and computes the ranks over $`\mathbb{F}_2`$. It proves the primality of its primes, all below $2^{64}$,
   by the Miller–Rabin test to the 12 bases 2, 3, …, 37, which is a proof below $`3.18 \cdot 10^{23}`$
   \[[SW17](#sw17)\].
-- Python 3.9 or later, with its standard library.
+- The C compiler that built `check`, and the C library, in particular `getline` and `qsort`. The program prints the
+  sha256 of the source it was compiled from, which the build embeds, and the checker gives `error` when this differs
+  from that of `check.c`. This detects a stale program, but it does not prove that the program was compiled from
+  `check.c`.
+- Python 3.9 or later, with its standard library, in particular `json`, which parses the witness.
 
 ## 11. Examples
 

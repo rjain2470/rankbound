@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 
-VERSION = '3.1.0'
+VERSION = '3.2.0'
 
 
 # ---------- the errors

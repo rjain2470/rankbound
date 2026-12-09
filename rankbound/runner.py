@@ -1,6 +1,6 @@
 """The one path from a curve to a published, checked bound, shared by the API and the CLI.
 
-normalize -> look up (witnesses.tsv) -> route -> execute -> verify -> bind -> publish
+normalize -> route -> execute -> verify -> bind -> publish
 
 The runner writes a route's witness once and commits it before the check, so a run stopped before the verdict resumes by
 checking that very witness. A verdict counts only for the bytes the checker read and the route's claim.
@@ -185,6 +185,31 @@ def lookup(mm, uncond=False, given_r=None):
                   hypothesis=GRH if grh else UNCONDITIONAL, lower_bound=('proved' if r_proved else 'cited') if r else None,
                   outcome='table', verification='unavailable', origin='table', details={'row': dict(row)},
                   record_file=row['file'])
+
+
+def table(E, *, r=None, uncond=False, bad_primes=None):
+    """Return the witnesses.tsv Result of E (a-invariants, or an ICARM id as an int or a string), or None.
+
+    Raise core.Usage without witnesses.tsv, and ValueError if r exceeds the bound."""
+    from . import curve as cv
+    if not os.path.isfile(cv.WITNESSES):
+        raise core.Usage(runtime.text('no_table'))
+    check_options(uncond=uncond)
+    cv.r_value(r)
+    if isinstance(E, (int, str)) and not isinstance(E, bool):
+        from .fetch import curve_id
+        if bad_primes is not None:
+            raise core.Usage(runtime.text('id_bad_primes'))
+        try:
+            row = cv.table_id(curve_id(str(E)))
+        except ValueError as e:
+            raise core.Usage(str(e)) from None
+        if row is None:
+            return None
+        mm = row[cv.COL_MM].split(',')
+    else:
+        mm = model(cv.seq(E, 'ainvs'), bad_primes)[1]
+    return lookup(mm, uncond, r)
 
 
 # ---------- verify
@@ -745,7 +770,6 @@ class Ask:
     cores: Optional[int] = None
     max_hours: Optional[float] = None
     budget: Optional[float] = None
-    compute: bool = False
     root: str = DIR
     workdir: Optional[str] = None
     checker: Optional[list] = None
@@ -790,7 +814,7 @@ def read_input(option, path, ids=None):
     return relation_input(path)
 
 
-def check_options(cores=None, max_hours=None, ecm_hours=1.0, relations=None, uncond=False, budget=None, compute=False):
+def check_options(cores=None, max_hours=None, ecm_hours=1.0, relations=None, uncond=False, budget=None):
     """Raise ValueError for options out of range, of the wrong type, or exclusive."""
     if cores is not None and (type(cores) is not int or cores < 1):
         raise ValueError('cores must be a positive integer.')
@@ -799,9 +823,8 @@ def check_options(cores=None, max_hours=None, ecm_hours=1.0, relations=None, unc
             raise ValueError('%s must be a number >= 0.' % name)
     if budget is not None and budget <= 0:
         raise ValueError('budget must be a number > 0.')
-    for name, v in (('uncond', uncond), ('compute', compute)):
-        if type(v) is not bool:
-            raise ValueError('%s must be True or False, not %.40r.' % (name, v))
+    if type(uncond) is not bool:
+        raise ValueError('uncond must be True or False, not %.40r.' % (uncond,))
     if relations is not None and uncond:
         raise ValueError(runtime.text('rel_uncond'))
 
@@ -812,19 +835,19 @@ def start(max_hours=None):
 
 
 def bound(E, *, r=None, points=None, relations=None, uncond=False, bad_primes=None, ecm_hours=1.0, cores=None,
-          max_hours=None, budget=None, workdir=None, compute=False, checker=None, folder_of=None, clock=None):
+          max_hours=None, budget=None, workdir=None, checker=None, folder_of=None, clock=None):
     """Return the Result for the curve E on `rankbound bound`'s path; see rankbound.rankbound."""
     from . import curve as cv
-    check_options(cores, max_hours, ecm_hours, relations, uncond, budget, compute)
+    check_options(cores, max_hours, ecm_hours, relations, uncond, budget)
     cv.seq(E, 'ainvs')
     if points is not None and not isinstance(points, str):
         points = cv.points_of(points)
     b = start(max_hours) if clock is None else clock
     words = dict(r=r, points=points, relations=relations if relations is None or isinstance(relations, str) else '...',
-                 uncond=uncond, bad_primes=bad_primes, compute=compute, cores=cores,
+                 uncond=uncond, bad_primes=bad_primes, cores=cores,
                  max_hours=max_hours, budget=budget, ecm_hours=None if ecm_hours == 1.0 else ecm_hours)
     ask = Ask(r=r, points=points, relations=relations, uncond=uncond, bad_primes=bad_primes, ecm_hours=ecm_hours,
-              cores=cores, max_hours=max_hours, budget=budget, compute=compute, workdir=workdir, checker=checker,
+              cores=cores, max_hours=max_hours, budget=budget, workdir=workdir, checker=checker,
               root=os.path.dirname(os.path.abspath(workdir)) if workdir else DIR, folder_of=folder_of, words=words)
     token = FOLDER_WORD.set('workdir')
     try:
@@ -858,13 +881,6 @@ def each(ask, *, curve=None, curves=None, ids=None, mode='run', shard=None, cloc
         runtime.say('cores_clamped', asked=ask.cores, have=have)
         ask, c = dataclasses.replace(ask, cores=have), None
     with cv.analysis():                     # compute each model's minimal model and torsion once
-        if curve is not None and mode == 'run' and not (ask.compute or ask.relations is not None or
-                                                         ask.points is not None):     # the table first
-            cv.r_value(ask.r)
-            known = lookup(model(curve, ask.bad_primes)[1], ask.uncond, ask.r)
-            if known is not None:
-                yield Item(known.name, list(curve), result=known)
-                return
         if c is not None and c.source not in ('option', 'environment'):
             runtime.say('cores_auto', cores=plural(c.n, 'core'), why=CORES_WHY[c.source].format(total=c.total))
         preflight(ask.root, ask.checker)    # before factoring or any other work

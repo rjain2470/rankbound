@@ -12,7 +12,7 @@ authors:
     given-names: Ritik
     orcid: "https://orcid.org/0009-0003-3950-8581"
     affiliation: University of Connecticut
-version: 3.1.0
+version: 3.2.0
 license: GPL-2.0-or-later
 repository-code: "https://github.com/rjain2470/rankbound"
 # doi: 10.5281/zenodo.NNNNNNNN    # the software's DOI, once it has one

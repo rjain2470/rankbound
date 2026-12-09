@@ -5,6 +5,7 @@
   rankbound bound CURVE --estimate          the cost only
   rankbound bound CURVE --shard K/N         sieve one share of the relations on a cluster, then exit
   rankbound status [DIR]                    the runs in a work folder
+  rankbound lookup ID|CURVE...              the database's entry of curves, from the table witnesses.tsv
   rankbound check WITNESS...                check witnesses (PARI/GP)
   rankbound unpack BUNDLE [--ids IDS]       write a bundle's witnesses as files (sha256 checked), to check them
   rankbound fetch ID [--record RECORD]      download one witness of the database (sha256 checked), to check it
@@ -25,8 +26,9 @@ from .runtime import DETAIL, LOG, interruptible, say
 DIR = runner.DIR
 EST_ECM_HOURS = 0.05                    # 3 minutes of factoring for --estimate without --ecm-hours
 # the events that are results (stdout without --json); all others are progress (stderr)
-RESULTS = frozenset(('end', 'rejected', 'unreadable', 'done_before', 'in_table', 'stopped', 'interrupted', 'resume', 'best_so_far',
-                     'attempted', 'final_too_long', 'final_budget', 'list_failed', 'list', 'list_unknown', 'list_none'))
+RESULTS = frozenset(('end', 'rejected', 'unreadable', 'done_before', 'stopped', 'interrupted', 'resume', 'best_so_far',
+                     'attempted', 'final_too_long', 'final_budget', 'list_failed', 'list', 'list_unknown', 'list_none',
+                     'lookup', 'lookup_none', 'lookup_grh'))
 
 
 def is_result(record):
@@ -112,8 +114,7 @@ def checked_options(a):
         usage('ids_list')
     if a.estimate:
         for o, v in (('--max-hours', a.max_hours is not None), ('--budget', a.budget is not None),
-                     ('--relations', a.relations), ('--compute', a.compute), ('--points', a.points),
-                     ('--shard', a.shard), ('--json', a.json)):
+                     ('--relations', a.relations), ('--points', a.points), ('--shard', a.shard), ('--json', a.json)):
             if v:
                 usage('est_takes', option=o)
     if a.shard:
@@ -167,7 +168,7 @@ def bound_each(a, curve, ids, curves, points, rels, mode, ecm_hours):
     """Run the curves through runner.each, rendering each as it comes; return the exit status."""
     ask = runner.Ask(r=a.r, points=points, relations=rels, uncond=a.uncond,
                      bad_primes=entries(a.bad_primes) if a.bad_primes else None, ecm_hours=ecm_hours,
-                     cores=a.cores, max_hours=a.max_hours, budget=a.budget, compute=a.compute, root=a.dir,
+                     cores=a.cores, max_hours=a.max_hours, budget=a.budget, root=a.dir,
                      words={'command': a.resume})
     rc, n, total, failed, unknown = 0, 0, 0.0, [], []
     for it in runner.each(ask, curve=curve, curves=curves, ids=ids, mode=mode, shard=a.shard):
@@ -190,8 +191,6 @@ def bound_each(a, curve, ids, curves, points, rels, mode, ecm_hours):
                 total += it.estimate
         elif mode == 'shard':
             return it.shard
-        elif it.result.origin == 'table':
-            in_table(it.result, a, it.curve)
         else:
             rc |= report(it.result, a, it.curve)
     if a.curves and mode == 'estimate':
@@ -234,12 +233,6 @@ def final(outcome, reason, cmd):
         say('stopped')
 
 
-def in_table(known, a, curve=None):
-    """Render the table entry of a curve in witnesses.tsv."""
-    say('in_table', rank=rank_of(known), hyp=RESULT_HYP[known.grh])
-    emit(a, known.to_json(curve))
-
-
 def report(res, a, curve=None):
     """Render a curve's result and its --json object; return 1 if the checker rejected the witness."""
     if res.checked is False and res.details.get('check') == 'format':     # unreadable: perhaps damaged
@@ -253,6 +246,59 @@ def report(res, a, curve=None):
         final(res.outcome, (res.details.get('final') or {}).get('reason'), res.resume)
     emit(a, dict(res.to_json(curve), resume=res.resume or a.resume))
     return int(res.checked is False)
+
+
+def cmd_lookup(a):
+    """Run `rankbound lookup`: the witnesses.tsv entry of each curve, given by its ICARM id or its a-invariants."""
+    from .curve import short_ainvs
+    given = (a.curve_arg or []) + a.curve           # curve_args keeps the order; positionals only follow '--'
+    if not given:
+        usage('no_lookup')
+    for o, v in (('--r', a.r), ('--bad-primes', a.bad_primes)):
+        if v is not None and len(given) > 1:
+            usage('one_curve', option=o)
+    if a.bad_primes is not None and not a.bad_primes.strip(' \t,'):
+        usage('bad_primes_empty')
+    bad = entries(a.bad_primes) if a.bad_primes else None
+    keys = []
+    for x in given:
+        if ',' in x:
+            E = curve_text(x)
+            runner.well_formed(E, bad)
+            keys.append(E)
+        elif bad is not None:
+            usage('id_bad_primes')
+        else:
+            keys.append(curve_id(x, core.Usage))
+    rc = 0
+    for E in keys:
+        name, curve = ('icarm' + E, None) if isinstance(E, str) else (short_ainvs(E), E)
+        try:
+            res = runner.table(E, r=a.r, uncond=a.uncond, bad_primes=bad)
+            grh = res is None and a.uncond and runner.table(E, bad_primes=bad)
+        except core.Usage:
+            raise
+        except (core.RankboundError, ValueError) as e:
+            rc = 1
+            say('list_failed', name=name, reason=first_line(e))
+            emit(a, core.outcome_json(None, 'failed', error=first_line(e), curve=curve))
+            continue
+        if res is not None:
+            row = res.details['row']
+            say('lookup', name=res.name, rank=rank_of(res), hyp=RESULT_HYP[res.grh], file=res.record_file,
+                id=row.get('icarm_id') or res.name)
+            emit(a, res.to_json(curve))
+            continue
+        rc = 1
+        if grh:
+            say('lookup_grh', name=grh.name)
+            error = text('lookup_grh', name=grh.name)
+        else:
+            what = name if curve is None else 'the curve ' + name
+            say('lookup_none', what=what)
+            error = text('lookup_none', what=what)
+        emit(a, core.outcome_json(grh.name if grh else None, 'failed', error=error, curve=curve))
+    return rc
 
 
 def cmd_unpack(a):
@@ -283,11 +329,14 @@ def cmd_fetch(a):
     return 0
 
 
-def curve_id(s):
+def curve_id(s, error=None):
+    """Return the ICARM id N of s (N, #N or icarmN); else raise error (argparse's by default)."""
     from .fetch import curve_id as parse
     try:
         return parse(s)
     except ValueError as e:
+        if error is not None:
+            raise error(str(e)) from None
         raise argparse.ArgumentTypeError(str(e).rstrip('.'))
 
 
@@ -329,7 +378,6 @@ def options(s):
                         'its estimate, at least 1, grown after each check to cover the checks still expected); a '
                         'resume can raise it, not lower it')
     s.add_argument('--dir', default=DIR, help='the work folder (default ./%s)' % DIR)
-    s.add_argument('--compute', action='store_true', help='compute even if the curve is in the table')
     s.add_argument('--estimate', action='store_true',
                    help='estimate the cost only (factoring the discriminant if needed, briefly: see --ecm-hours)')
     s.add_argument('--json', action='store_true', help='one JSON line per curve on stdout instead of the result lines')
@@ -345,11 +393,11 @@ class Parser(argparse.ArgumentParser):
         raise SystemExit(core.EXIT_USAGE)
 
 
-def curve_args(argv, takes):
+def curve_args(argv, takes, every=False):
     """Return argv with each curve starting with a minus sign (like -1,0,1,2,3) as --curve-arg=CURVE.
 
-    argparse would take it for an option.  Values of the options in takes (or their prefixes) and anything after
-    '--' are left alone.
+    argparse would take it for an option.  With every, each argument that is not an option is a curve, which keeps
+    their order.  Values of the options in takes (or their prefixes) and anything after '--' are left alone.
     """
     out = []
     for k, x in enumerate(argv):
@@ -358,7 +406,8 @@ def curve_args(argv, takes):
         prev = out[-1] if out else ''
         value = prev.startswith('-') and '=' not in prev and (prev in takes or (
             prev.startswith('--') and len(prev) > 2 and any(o.startswith(prev) for o in takes)))
-        out.append('--curve-arg=' + x if CURVE.fullmatch(x) and not value else x)
+        curve = CURVE.fullmatch(x) or (every and not x.startswith('-'))
+        out.append('--curve-arg=' + x if curve and not value else x)
     return out
 
 
@@ -376,6 +425,19 @@ def main(argv=None):
     if argv[:1] == ['bound']:
         takes = {o for act in s._actions if act.nargs != 0 for o in act.option_strings}
         argv = argv[:1] + curve_args(argv[1:], takes)
+    s = sp.add_parser('lookup')
+    s.add_argument('curve', nargs='*', metavar='ID|CURVE',
+                   help='an ICARM id, like 3862 or icarm3862, or a curve, a1,a2,a3,a4,a6 or a4,a6')
+    s.add_argument('--curve-arg', action='append', help=argparse.SUPPRESS)
+    s.add_argument('--r', type=positive(int, zero=True), metavar='R',
+                   help='a known lower bound on the rank, checked against the bound')
+    s.add_argument('--uncond', action='store_true', help='an unconditional bound only')
+    s.add_argument('--bad-primes', metavar='P,..', help='the prime factors of the discriminant')
+    s.add_argument('--json', action='store_true', help='one JSON line per curve on stdout instead of the result lines')
+    s.set_defaults(f=cmd_lookup, verbose=False)
+    if argv[:1] == ['lookup']:
+        takes = {o for act in s._actions if act.nargs != 0 for o in act.option_strings}
+        argv = argv[:1] + curve_args(argv[1:], takes, every=True)
     s = sp.add_parser('status'); s.add_argument('folder', nargs='?', metavar='DIR')
     s.set_defaults(f=cmd_status, json=False, verbose=False)
     sp.add_parser('check')              # listed among the commands; handled above

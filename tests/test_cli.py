@@ -174,7 +174,7 @@ class TestInput(unittest.TestCase):
                     (['--curves', put('x.json', '{not json')], '%s is not valid JSON at line 1, column 2.'),
                     (['--curves', put('y.json', '{"curves": [{"ainvs": [0, 1]}]}')], 'Entry 1 of y.json has no "id".')):
                 f = next(a for a in args if a.startswith(d))
-                self.assertEqual(self.main(['bound', '--dir', run, '--estimate' if '--curves' in args else '--compute']
+                self.assertEqual(self.main(['bound', '--dir', run] + (['--estimate'] if '--curves' in args else [])
                                            + args), (2, (line % f if '%s' in line else line) + '\n'), args)
             self.assertFalse(os.path.exists(run))
 
@@ -244,7 +244,6 @@ class TestInput(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             w = os.path.join(d, 'w')
             for kw, want in (({'uncond': 'no'}, "^uncond must be True or False, not 'no'.$"),
-                             ({'compute': 'False'}, "^compute must be True or False, not 'False'.$"),
                              ({'budget': 0}, '^budget must be a number > 0.$')):
                 self.assertRaisesRegex(ValueError, want, rankbound, [0, 0, 1, -1, 0], workdir=w, **kw)
             self.assertRaisesRegex(ValueError, '^ainvs must be a list.$', rankbound, None, workdir=w)
@@ -301,7 +300,7 @@ class TestInputRuns(unittest.TestCase):
         with open(os.path.join(fake, 'gp'), 'w') as f:
             f.write('#!/bin/sh\necho 2.15.4\n')
         os.chmod(os.path.join(fake, 'gp'), 0o755)
-        args = ['bound', '0,0,0,-25,0', '--compute', '--cores', '1', '--dir', os.path.join(self.d, 'w')]
+        args = ['bound', '0,0,0,-25,0', '--cores', '1', '--dir', os.path.join(self.d, 'w')]
         code, out, err = self.main(args, {'PATH': fake + os.pathsep + os.environ['PATH']})
         self.assertEqual(code, 0, err)
         old = ('PARI/GP 2.15.4 (%s) is older than 2.17, so the witness will be written but not checked. Install '
@@ -358,7 +357,7 @@ class TestInputRuns(unittest.TestCase):
 
     def test_inherited_pool(self):
         """F2ELIM_POOL=1 (an internal variable of f2elim) in the environment changes nothing."""
-        code, out, err = self.main(['bound', self.E571, '--compute', '--cores', '1', '--dir', os.path.join(self.d, 'w')],
+        code, out, err = self.main(['bound', self.E571, '--cores', '1', '--dir', os.path.join(self.d, 'w')],
                                    {'F2ELIM_POOL': '1'})
         self.assertEqual(code, 0, err)
         self.assertIn('Rank 0, assuming the GRH.', out)
@@ -593,8 +592,8 @@ class TestDefaultName(unittest.TestCase):
 
         old, rb.selmer.Job = rb.selmer.Job, J          # rankbound() imports Job on use
         try:
-            self.assertRaises(Stop, rb.rankbound, [0, 0, 0, -432, 8208], compute=True)     # compute: #0 is in the index
-            self.assertRaises(Stop, rb.rankbound, [0, 0, 0, -432, 8208], compute=True, r=0)
+            self.assertRaises(Stop, rb.rankbound, [0, 0, 0, -432, 8208])     # computed, though #0 is in the table
+            self.assertRaises(Stop, rb.rankbound, [0, 0, 0, -432, 8208], r=0)
         finally:
             rb.selmer.Job = old
         self.assertEqual(seen, [os.path.join('rankbound_work', '0_-1_1_0_0')] * 2)
@@ -826,16 +825,19 @@ class TestOutsider(unittest.TestCase):
         r = subprocess.run([sys.executable, '-m', 'rankbound', 'nosuch'], cwd=ROOT, capture_output=True, text=True,
                            timeout=60)
         self.assertEqual((r.returncode, r.stdout), (2, ''))
-        self.assertRegex(r.stderr, r"invalid choice: '?nosuch'? \(choose from '?bound'?, '?status'?, '?check'?, '?unpack'?, '?fetch'?\)")
+        self.assertRegex(r.stderr, r"invalid choice: '?nosuch'? \(choose from '?bound'?, '?lookup'?, '?status'?, '?check'?, "
+                                   r"'?unpack'?, '?fetch'?\)")
 
 
 class TestKnown(unittest.TestCase):
-    """A curve that witnesses.tsv lists with a witness is not computed again: its row is given (outcome
-    'known'), unless --compute (compute=True); points, relations or a curve list always compute."""
+    """`rankbound lookup` (rankbound.lookup) gives a curve's row of witnesses.tsv, by its ICARM id or any model, and
+    computes nothing; `rankbound bound` (rankbound()) computes every curve, whether or not the table has it."""
     I0 = '0,-1,1,0,0'                                 # ICARM #0 (11a3), its reduced minimal model
     SHORT = [0, 0, 0, -432, 8208]                     # a short model of it: y^2 = x^3 - 27 c4 x - 54 c6
     HEAD = ['name', 'icarm_id', 'file', 'rank lower bound', 'rank upper bound', 'rank = r?', 'sha256',
             'verified', 'minimal model']
+    LINE = ('icarm0: Rank 0, assuming the GRH. Witness: icarm0.witness.json.gz in the database record, which '
+            'rankbound fetch 0 downloads and rankbound check verifies.')
 
     def index(self, d, rows):
         path = os.path.join(d, 'witnesses.tsv')
@@ -843,15 +845,26 @@ class TestKnown(unittest.TestCase):
             f.write('\t'.join(self.HEAD) + '\n' + ''.join('\t'.join(r) + '\n' for r in rows))
         return path
 
-    def row(self, name, S, eq, mm=None, file=True, r='0'):
-        return [name, '', name + '.witness.json.gz' if file else '', r, S, eq, 'ab' * 32, 'checked', mm or self.I0]
+    def row(self, name, S, eq, mm=None, file=True, r='0', n=''):
+        return [name, n, name + '.witness.json.gz' if file else '', r, S, eq, 'ab' * 32, 'checked', mm or self.I0]
 
     def use(self, path):
         from rankbound import curve as cv
         old, cv.WITNESSES = cv.WITNESSES, path
         self.addCleanup(setattr, cv, 'WITNESSES', old)
 
-    def test_lookup(self):
+    def main(self, argv):
+        """Return (exit status, stdout, stderr) of the CLI on argv; a SystemExit gives its code."""
+        from rankbound import __main__ as cli
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = cli.main(argv)
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_table_row(self):
         """Exact match on the minimal model; rows without a witness or not matching the curve list are not used;
         of two rows of one curve the least S, then r proved; no index (pip install) or an index
         without the column: None."""
@@ -859,13 +872,15 @@ class TestKnown(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = self.index(d, [self.row('a', '2', 'r cited'), self.row('b', '2', 'yes'), self.row('c', '0', 'yes', file=False),
                                self.row('x', '1', 'not matching the curve list: r', mm='1,1,1,1,1'),
-                               self.row('y', '3', 'yes', mm='0,-1,1,-10,-20')])
+                               self.row('y', '3', 'yes', mm='0,-1,1,-10,-20', n='7')])
             got = cv.table_row(['0', '-1', '1', '0', '0'], p)
             self.assertEqual(got['name'], 'b')
             self.assertIsNone(cv.table_row(['1', '1', '1', '1', '1'], p))
             self.assertIsNone(cv.table_row(['0', '-1', '1', '-10', '-21'], p))
             self.assertEqual(cv.table_row([0, -1, 1, -10, -20], p)['name'], 'y')
+            self.assertEqual((cv.table_id('7', p)['name'], cv.table_id('8', p)), ('y', None))
             self.assertIsNone(cv.table_row(['0', '-1', '1', '0', '0'], os.path.join(d, 'none.tsv')))
+            self.assertIsNone(cv.table_id('7', os.path.join(d, 'none.tsv')))
             with open(p, 'w') as f:
                 f.write('\t'.join(self.HEAD[:-1]) + '\n' + '\t'.join(self.row('b', '2', 'yes')[:-1]) + '\n')
             self.assertIsNone(cv.table_row(['0', '-1', '1', '0', '0'], p))
@@ -876,25 +891,89 @@ class TestKnown(unittest.TestCase):
                                                          'witness)')
         self.assertEqual(st('b', '4', 'no', r='2'), '2 <= rank E(Q) <= 4 under GRH')
 
-    def test_cli(self):
-        """`rankbound bound CURVE` (any model) says the row and exits 0 with no work folder; --compute, --points,
-        --relations and a curve list compute (here: prepared, then stopped by --max-hours 0, or certified)."""
+    def test_lookup(self):
+        """`rankbound lookup` by id or any model says the row and its witness in the record, exits 0, and writes
+        nothing; a curve the table does not have, a GRH row under --uncond, or an r above the bound exits 1; --json
+        gives the Result's object, or 'failed' with the reason."""
+        with tempfile.TemporaryDirectory() as d:
+            self.use(self.index(d, [self.row('icarm0', '0', 'yes', n='0'),
+                                    self.row('icarm5', '2', 'no', r='1', mm='0,0,1,-1,0', n='5')]))
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(d)
+            for arg in ('0', 'icarm0', '#0', ','.join(map(str, self.SHORT)), '[0, -1, 1, 0, 0]'):
+                with self.assertLogs('rankbound', 'INFO') as out:
+                    self.assertEqual(self.main(['lookup', arg])[0], 0, arg)
+                self.assertEqual(out.output, ['INFO:rankbound:' + self.LINE], arg)
+            self.assertEqual(os.listdir(d), ['witnesses.tsv'])
+            with self.assertLogs('rankbound', 'INFO') as out:       # in the order given, one line each
+                self.assertEqual(self.main(['lookup', '5', '-1,0', '0', '0,0,1,-1,0'])[0], 1)
+            self.assertEqual([l.split(': ')[0] if ': ' in l else l for l in out.output],
+                             ['INFO:rankbound:icarm5', 'INFO:rankbound:The table of witnesses does not have a witness '
+                              'for the curve -1,0.', 'INFO:rankbound:icarm0', 'INFO:rankbound:icarm5'])
+            with self.assertLogs('rankbound', 'INFO') as out:
+                self.assertEqual(self.main(['lookup', '3862'])[0], 1)
+            self.assertEqual(out.output, ['INFO:rankbound:The table of witnesses does not have a witness for '
+                                          'icarm3862.'])
+            with self.assertLogs('rankbound', 'INFO') as out:
+                self.assertEqual(self.main(['lookup', '0', '--uncond'])[0], 1)
+            self.assertEqual(out.output, ['INFO:rankbound:The witness of icarm0 in the table of witnesses assumes the '
+                                          'GRH. Leave out --uncond to see it.'])
+            with self.assertLogs('rankbound', 'INFO') as out:
+                self.assertEqual(self.main(['lookup', '5', '--r', '3'])[0], 1)
+            self.assertRegex(out.output[0], r'^INFO:rankbound:Curve icarm5 failed. r = 3 is impossible for this '
+                                            r'curve: its witness icarm5.witness.json.gz proves rank E\(Q\) <= 2 under GRH')
+            with self.assertLogs('rankbound', 'INFO'):
+                self.assertEqual(self.main(['lookup', '5', '--r', '2'])[0], 0)
+            rc, out, err = self.main(['lookup', '5', '3862', '--json'])
+            self.assertEqual(rc, 1)
+            hit, miss = map(json.loads, out.splitlines())
+            self.assertEqual({k: hit[k] for k in ('name', 'outcome', 'origin', 'verification', 'checked', 'witness',
+                                                  'record_file', 'rank_bound', 'rank_lower_bound', 'r_proved',
+                                                  'proved_equal', 'statement', 'minimal_model', 'curve')},
+                             {'name': 'icarm5', 'outcome': 'table', 'origin': 'table', 'verification': 'unavailable',
+                              'checked': None, 'witness': None, 'record_file': 'icarm5.witness.json.gz',
+                              'rank_bound': 2, 'rank_lower_bound': 1, 'r_proved': True, 'proved_equal': False,
+                              'statement': '1 <= rank E(Q) <= 2 under GRH', 'minimal_model': ['0', '0', '1', '-1', '0'],
+                              'curve': None})
+            self.assertEqual((miss['outcome'], miss['error'], miss['rank_bound']),
+                             ('failed', 'The table of witnesses does not have a witness for icarm3862.', None))
+            rc, out, _ = self.main(['lookup', '0,0,1,-1,0', '--json'])
+            self.assertEqual((rc, json.loads(out)['curve']), (0, ['0', '0', '1', '-1', '0']))
+
+    def test_lookup_usage(self):
+        """Without witnesses.tsv (an installed copy), with no curve, an id that is not one, or options for one curve
+        given several: a usage error (exit 2)."""
+        with tempfile.TemporaryDirectory() as d:
+            self.use(os.path.join(d, 'witnesses.tsv'))
+            rc, out, err = self.main(['lookup', '0'])
+            self.assertEqual((rc, out), (2, ''))
+            self.assertEqual(err, 'The table of witnesses (witnesses.tsv) ships with the rankbound repository, and this '
+                                  'copy does not include it. Run rankbound lookup in a clone of the repository.\n')
+            self.assertRaisesRegex(ValueError, 'ships with the rankbound repository', rb.lookup, 0)
+        for argv, msg in ((['lookup'], 'Give an ICARM id, like 3862, or a curve, like 0,1,1,-2,0.'),
+                          (['lookup', 'abc'], "'abc' is not an ICARM curve id like 3862 or icarm3862."),
+                          (['lookup', '1', '2', '--r', '3'], '--r works with one curve only.'),
+                          (['lookup', '3', '--bad-primes', '2'], '--bad-primes works with a curve given by its '
+                                                                 'a-invariants only.')):
+            self.assertEqual(self.main(argv), (2, '', msg + '\n'), argv)
+
+    def test_bound_computes(self):
+        """`rankbound bound` on a curve of the table computes it (here: prepared, then stopped by --max-hours 0, or
+        certified from given relations), and so does rankbound(); --compute is not an option."""
         from rankbound import __main__ as cli
+        from rankbound import Stopped, rankbound
         from helpers import ICARM0_RELS
         job = os.environ.pop('SLURM_JOB_ID', None)      # no time limit from a Slurm job
         if job is not None:
             self.addCleanup(os.environ.__setitem__, 'SLURM_JOB_ID', job)
         with tempfile.TemporaryDirectory() as d:
-            self.use(self.index(d, [self.row('icarm0', '0', 'yes')]))
+            self.use(self.index(d, [self.row('icarm0', '0', 'yes', n='0')]))
             run = os.path.join(d, 'run')
             with self.assertLogs('rankbound', 'INFO') as out:
-                self.assertEqual(cli.main(['bound', '--dir', run, ','.join(map(str, self.SHORT))]), 0)
-            self.assertEqual(out.output, ['INFO:rankbound:This curve is already in the table of witnesses. Rank 0, '
-                                          'assuming the GRH. Add --compute to compute it again.'])
-            self.assertFalse(os.path.exists(run))
-            with self.assertLogs('rankbound', 'INFO') as out:
-                self.assertEqual(cli.main(['bound', '--dir', run, self.I0, '--compute', '--max-hours', '0']), 3)
+                self.assertEqual(cli.main(['bound', '--dir', run, ','.join(map(str, self.SHORT)), '--max-hours', '0']), 3)
             self.assertEqual(out.output[-1], 'INFO:rankbound:Stopped at the time limit. Run the same command again to resume.')
+            self.assertTrue(os.path.exists(os.path.join(run, '0_-1_1_0_0', 'field.json')))
+            self.assertEqual(self.main(['bound', self.I0, '--compute'])[0], 2)
             rels = os.path.join(d, 'rels.txt')
             with open(rels, 'w') as f:
                 f.write('\n'.join(ICARM0_RELS) + '\n')
@@ -913,23 +992,31 @@ class TestKnown(unittest.TestCase):
             with self.assertLogs('rankbound', 'INFO'):
                 self.assertEqual(cli.main(['bound', '--dir', run, '--curves', lst, '--max-hours', '0']), 3)
             self.assertTrue(os.path.exists(os.path.join(run, 'curve0', 'field.json')))
+            with self.assertLogs('rankbound', 'INFO'):
+                self.assertRaises(Stopped, rankbound, self.SHORT, workdir=os.path.join(d, 'w3'), max_hours=0)
+            self.assertRaises(TypeError, rankbound, self.SHORT, compute=True)
 
     def test_api(self):
-        """rankbound(): known (checked None, no local witness, the record's file name), from any model; compute=True, relations or points
-        compute."""
-        from rankbound import Stopped, rankbound
-        from helpers import ICARM0_RELS
+        """rankbound.lookup(): the row (checked None, no local witness, the record's file name), from any model or the
+        id; None for a curve the table does not have, or under uncond for a GRH row."""
         with tempfile.TemporaryDirectory() as d:
-            self.use(self.index(d, [self.row('icarm0', '0', 'yes')]))
-            res = rankbound(self.SHORT, workdir=os.path.join(d, 'w'))
+            self.use(self.index(d, [self.row('icarm0', '0', 'yes', n='0')]))
+            res = rb.lookup(self.SHORT)
             self.assertEqual((res.known, res.name, res.rank_bound, res.G, res.checked, res.witness, res.record_file,
-                              res.proved_equal, res.r_proved, res.minimal_model),
-                             (True, 'icarm0', 0, None, None, None, 'icarm0.witness.json.gz', True, True, self.I0.split(',')))
-            self.assertFalse(os.path.exists(os.path.join(d, 'w')))
-            with self.assertLogs('rankbound', 'INFO'):
-                self.assertRaises(Stopped, rankbound, self.SHORT, compute=True, workdir=os.path.join(d, 'w3'), max_hours=0)
-                res = rankbound(self.SHORT, relations=ICARM0_RELS, workdir=os.path.join(d, 'w4'))
-            self.assertEqual((res.known, res.rank_bound, res.G, res.details['outcome']), (False, 0, 0, 'goal'))
+                              res.proved_equal, res.r_proved, res.minimal_model, res.origin, res.outcome),
+                             (True, 'icarm0', 0, None, None, None, 'icarm0.witness.json.gz', True, True,
+                              self.I0.split(','), 'table', 'table'))
+            for E in (0, '0', 'icarm0', [-432, 8208]):
+                self.assertEqual(rb.lookup(E), res, E)
+            self.assertIsNone(rb.lookup(3862))
+            self.assertIsNone(rb.lookup([0, 0, 1, -1, 0]))
+            self.assertIsNone(rb.lookup(0, uncond=True))
+            self.assertEqual(rb.lookup(0, r=0).rank_lower_bound, 0)
+            self.assertRaisesRegex(ValueError, '^r = 1 is impossible', rb.lookup, self.SHORT, r=1)
+            self.assertRaisesRegex(ValueError, '^uncond must be True or False', rb.lookup, 0, uncond='no')
+            self.assertRaisesRegex(ValueError, 'not an ICARM curve id', rb.lookup, 'x')
+            self.assertRaisesRegex(ValueError, '^--bad-primes works with a curve', rb.lookup, 0, bad_primes=[11])
+            self.assertEqual(os.listdir(d), ['witnesses.tsv'])
 
     def test_index(self):
         """The shipped index: every row with a witness has the 5 a-invariants of a reduced minimal model, and
@@ -945,19 +1032,18 @@ class TestKnown(unittest.TestCase):
                 self.assertTrue(all(cv.NUM.fullmatch(x) for x in r['minimal model'].split(',')), r['name'])
         self.assertEqual(cv.table_row(self.I0.split(','))['name'], 'icarm0')
         # one row per curve; ICARM #11 (rank 28) is found by its minimal model alone, without factoring
-        from rankbound import __main__ as cli
-        job = os.environ.pop('SLURM_JOB_ID', None)      # no time limit from a Slurm job
-        if job is not None:
-            self.addCleanup(os.environ.__setitem__, 'SLURM_JOB_ID', job)
         self.assertEqual(len({r['minimal model'] for r in rows if r['file']}), len([r for r in rows if r['file']]))
         mm = next(r for r in rows if r['name'] == 'icarm11')['minimal model']
         with tempfile.TemporaryDirectory() as d, self.assertLogs('rankbound', 'INFO') as out:
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(d)
             t = time.time()
-            self.assertEqual(cli.main(['bound', '--dir', os.path.join(d, 'run'), mm]), 0)
+            self.assertEqual(self.main(['lookup', mm])[0], 0)
             self.assertLess(time.time() - t, 30)
             self.assertEqual(os.listdir(d), [])
-        self.assertEqual(out.output, ['INFO:rankbound:This curve is already in the table of witnesses. Rank 28, '
-                                      'assuming the GRH. Add --compute to compute it again.'])
+        self.assertEqual(out.output, ['INFO:rankbound:icarm11: Rank 28, assuming the GRH. Witness: '
+                                      'icarm11.witness.json.gz in the database record, which rankbound fetch 11 '
+                                      'downloads and rankbound check verifies.'])
 
 
 class TestMessages(unittest.TestCase):
@@ -998,7 +1084,7 @@ class TestRun(unittest.TestCase):
             w = os.path.join(d, 'w')
             out = io.StringIO()
             with self.assertLogs('rankbound', 'INFO') as lg, contextlib.redirect_stdout(out):
-                self.assertEqual(cli.main(['bound', '0,-1,1,-929,-10595', '--dir', w, '--compute', '--json']), 0)
+                self.assertEqual(cli.main(['bound', '0,-1,1,-929,-10595', '--dir', w, '--json']), 0)
             lines = [l.split(':', 2)[2] for l in lg.output if 'Slurm job' not in l and 'This job ends' not in l]
             self.assertRegex(lines.pop(0), r'^Work folder .*, 1 core(, at most .*)?\.$')      # where and with what, first
             path = os.path.join(w, '0_-1_1_-929_-10595', '0_-1_1_-929_-10595.witness.json.gz')
@@ -1021,13 +1107,13 @@ class TestRun(unittest.TestCase):
             self.assertEqual((run['stage'], run['result']['rank_bound'], run['GRH'], run['method']),
                              ('finished', 0, True, 'selmer'))
             with self.assertLogs('rankbound', 'INFO') as lg:
-                self.assertEqual(cli.main(['bound', '0,-1,1,-929,-10595', '--dir', w, '--compute']), 0)
+                self.assertEqual(cli.main(['bound', '0,-1,1,-929,-10595', '--dir', w]), 0)
             self.assertEqual([l.split(':', 2)[2] for l in lg.output if 'Slurm job' not in l and 'This job ends' not in l
                               and 'Work folder ' not in l],
                              ['Already done earlier. Rank 0, assuming the GRH. Witness: %s (checked)' % cli.shown(path)])
             for args, key in ((['--uncond'], 'other_grh'),):
                 with self.assertRaises(SystemExit) as e:
-                    cli.main(['bound', '0,-1,1,-929,-10595', '--dir', w, '--compute'] + args)
+                    cli.main(['bound', '0,-1,1,-929,-10595', '--dir', w] + args)
                 self.assertEqual(str(e.exception), cli.text(key))
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
@@ -1041,7 +1127,7 @@ class TestRun(unittest.TestCase):
         import subprocess
         env = dict({k: v for k, v in os.environ.items() if not k.startswith('SLURM_')}, PYTHONPATH=SRC)
         with tempfile.TemporaryDirectory() as d:
-            r = subprocess.run([sys.executable, '-m', 'rankbound', 'bound', '0,-1,1,-929,-10595', '--dir', d, '--compute',
+            r = subprocess.run([sys.executable, '-m', 'rankbound', 'bound', '0,-1,1,-929,-10595', '--dir', d,
                                 '-v'], env=env, capture_output=True, text=True, timeout=300)
             self.assertEqual(r.returncode, 0, r.stderr[-2000:])
             self.assertEqual([l[9:].split('. Witness: ')[0] for l in r.stdout.splitlines()], ['Rank 0, assuming the GRH'])
@@ -1056,13 +1142,13 @@ class TestRun(unittest.TestCase):
             w = os.path.join(d, 'w')
             for k in (1, 2):
                 with self.assertLogs('rankbound', 'INFO') as lg:
-                    self.assertEqual(cli.main(['bound', '0,0,1,-7,6', '--dir', w, '--compute', '--shard', '%d/2' % k]), 0)
+                    self.assertEqual(cli.main(['bound', '0,0,1,-7,6', '--dir', w, '--shard', '%d/2' % k]), 0)
                 self.assertIn('INFO:rankbound:Shard %d of 2 is done.' % k, lg.output)
             f = os.path.join(w, '0_0_1_-7_6')
             self.assertTrue(json.load(open(os.path.join(f, 'run.json')))['result'] is None)
             n = len(os.listdir(os.path.join(f, 'slices')))
             with self.assertLogs('rankbound', 'INFO') as lg:
-                self.assertEqual(cli.main(['bound', '0,0,1,-7,6', '--dir', w, '--compute']), 0)
+                self.assertEqual(cli.main(['bound', '0,0,1,-7,6', '--dir', w]), 0)
             self.assertRegex(lg.output[-1], r'Rank (at most )?\d+, assuming the GRH. Witness: ')
             self.assertEqual(json.load(open(os.path.join(f, 'run.json')))['stage'], 'finished')
             self.assertGreaterEqual(len(os.listdir(os.path.join(f, 'slices'))), n)
@@ -1075,32 +1161,33 @@ class TestRequests(unittest.TestCase):
 
     def test_composite(self):
         with tempfile.TemporaryDirectory() as d:
-            res = rb.rankbound(self.COMPOSITE, compute=True, workdir=os.path.join(d, 'w'))
+            res = rb.rankbound(self.COMPOSITE, workdir=os.path.join(d, 'w'))
             self.assertEqual((res.rank_bound, res.checked, res.grh), (0, True, True))
             self.assertTrue(os.path.exists(os.path.join(d, 'w', 'factor.json')))
 
     def test_uncond(self):
-        """ICARM #2's row in witnesses.tsv is under GRH: with uncond it is computed, not looked up; a GRH folder
-        refuses an unconditional run."""
+        """ICARM #2's row in witnesses.tsv is under GRH: lookup with uncond gives None, and rankbound() with uncond
+        computes; a GRH folder refuses an unconditional run."""
         with tempfile.TemporaryDirectory() as d:
-            known = rb.rankbound([0, 1, 1, -2, 0])
+            known = rb.lookup([0, 1, 1, -2, 0])
             self.assertEqual((known.known, known.grh), (True, True))
+            self.assertIsNone(rb.lookup([0, 1, 1, -2, 0], uncond=True))
             u = rb.rankbound([0, 1, 1, -2, 0], uncond=True, workdir=os.path.join(d, 'u'))
             self.assertEqual((u.grh, u.checked, u.known), (False, True, False))
             w = os.path.join(d, 'w')
-            self.assertTrue(rb.rankbound([0, -1, 1, -10, -20], compute=True, workdir=w).grh)
+            self.assertTrue(rb.rankbound([0, -1, 1, -10, -20], workdir=w).grh)
             with self.assertRaisesRegex(rb.RankboundError, '^This work folder holds a bound assuming the GRH, and this '
                                         'run asks for an unconditional one. Use another workdir.$'):
-                rb.rankbound([0, -1, 1, -10, -20], compute=True, workdir=w, uncond=True)
+                rb.rankbound([0, -1, 1, -10, -20], workdir=w, uncond=True)
 
     def test_r_checked(self):
         """A lookup in witnesses.tsv checks the given r against the row, and names the method."""
         with self.assertRaisesRegex(ValueError, r'r = 3 is impossible for this curve: its witness icarm2.witness.json.gz '
                                                 r'proves rank E\(Q\) <= 2 under GRH'):
-            rb.rankbound([0, 1, 1, -2, 0], r=3)
-        res = rb.rankbound([0, 1, 1, -2, 0], r=1)
+            rb.lookup([0, 1, 1, -2, 0], r=3)
+        res = rb.lookup([0, 1, 1, -2, 0], r=1)
         self.assertEqual((res.known, res.rank_bound, res.rank_lower_bound, res.method), (True, 2, 2, 'class group'))
-        self.assertEqual(rb.rankbound([0, 0, 0, -82, 0]).method, '2-isogeny descent')
+        self.assertEqual(rb.lookup([0, 0, 0, -82, 0]).method, '2-isogeny descent')
         self.assertEqual(cv.table_method({cv.COL_TOR: '[6, 2]'}), '2-isogeny descent')
         self.assertEqual(cv.table_method({cv.COL_TOR: '[]', 'method': '2-Selmer group'}), '2-Selmer group')
 
@@ -1118,7 +1205,7 @@ class TestDeterminism(unittest.TestCase):
             for k, (ai, kw) in enumerate(self.CASES):
                 out = []
                 for cores in (1, 2):
-                    res = rb.rankbound(ai, compute=True, cores=cores, workdir=os.path.join(d, '%d_%d' % (k, cores)), **kw)
+                    res = rb.rankbound(ai, cores=cores, workdir=os.path.join(d, '%d_%d' % (k, cores)), **kw)
                     with open(res.witness, 'rb') as f:
                         out.append(re.sub(rb'"created": "[0-9-]+"', b'"created": ""', f.read()))
                 self.assertEqual(out[0], out[1], (ai, kw))

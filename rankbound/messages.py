@@ -49,8 +49,11 @@ MESSAGES = {
     'unreadable': 'The checker cannot read the witness {path} ({reason}). If it was changed or damaged after it was '
                   'written, restore it, or delete {folder} and run the same command again; else please report this.',
     'done_before': 'Already done earlier. {rank}, {hyp}. Witness: {path}{checked}',
-    'in_table': 'This curve is already in the table of witnesses. {rank}, {hyp}. Add --compute to compute it '
-                'again.',
+    # ---- lookup: the table of witnesses (witnesses.tsv)
+    'lookup': '{name}: {rank}, {hyp}. Witness: {file} in the database record, which rankbound fetch {id} downloads '
+              'and rankbound check verifies.',
+    'lookup_none': 'The table of witnesses does not have a witness for {what}.',
+    'lookup_grh': 'The witness of {name} in the table of witnesses assumes the GRH. Leave out --uncond to see it.',
     # ---- stopping and resuming
     'stopped': 'Stopped at the time limit. Run the same command again to resume.',
     'resume': 'To resume: {command}',
@@ -83,6 +86,10 @@ MESSAGES = {
     'bad_primes_empty': '--bad-primes is empty. Give the primes, like --bad-primes 2,3,37, or leave it out.',
     'no_points': 'The file {file} given with --points has no points. Give one "x y" per line, or leave it out.',
     'one_curve': '{option} works with one curve only.',
+    'no_lookup': 'Give an ICARM id, like 3862, or a curve, like 0,1,1,-2,0.',
+    'no_table': 'The table of witnesses (witnesses.tsv) ships with the rankbound repository, and this copy does not '
+                'include it. Run rankbound lookup in a clone of the repository.',
+    'id_bad_primes': '--bad-primes works with a curve given by its a-invariants only.',
     'ids_empty': '--ids is empty. Leave it out to run the whole list.',
     'ids_empty_unpack': '--ids is empty. Leave it out to unpack the whole bundle.',
     'ids_blank': '--ids {ids!r} contains an empty id.',

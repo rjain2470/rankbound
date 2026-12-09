@@ -44,9 +44,9 @@ class TestProofData(Tmp):
             calls.append(os.path.basename(path))
             return real(wit, path)
         with mock.patch.object(witness, 'write', counting):
-            res = rankbound([0, 0, 0, -25, 0], compute=True, workdir=os.path.join(self.d, 'd'))      # descent
+            res = rankbound([0, 0, 0, -25, 0], workdir=os.path.join(self.d, 'd'))      # descent
             self.assertEqual((res.rank_bound, res.checked, len(calls)), (1, True, 1))
-            res = rankbound(E571, uncond=True, compute=True, workdir=os.path.join(self.d, 's'))     # the 2-descent, then the Cassels-Tate step
+            res = rankbound(E571, uncond=True, workdir=os.path.join(self.d, 's'))     # the 2-descent, then the Cassels-Tate step
             self.assertEqual((res.rank_bound, res.checked, len(calls)), (0, True, 2))
         self.assertEqual(calls[1], os.path.basename(res.witness))
 

@@ -19,6 +19,25 @@ from .witness import atomic, gzip_to, selmer_text
 INDEXED = 'rankbound-bundle-2'     # an index, then one gzip member per witness file
 CHUNK = 1 << 20
 PAD = 6                         # the shortest extra field of a gzip header: XLEN and one empty subfield
+MAX_WITNESS = 4000 * 10 ** 6    # bytes of a witness file uncompressed: rankbound check's limit without --max-mb
+MAX_INDEX = 1000 * 10 ** 6      # bytes of the first member uncompressed (an index entry takes about 200)
+
+
+def inflate(d: Any, chunks: Iterable[bytes], cap: int, where: str) -> Iterator[bytes]:
+    """Yield what the decompressor d gives for chunks, at most CHUNK bytes at a time; raise ValueError once that is
+    more than cap bytes, so that a compression bomb is stopped before it fills the memory or the disk."""
+    n = 0
+    for x in chunks:
+        while True:
+            y = d.decompress(x, CHUNK)
+            n += len(y)
+            if n > cap:
+                raise ValueError('%s is larger than %g MB uncompressed.' % (where, cap / 1e6))
+            if y:
+                yield y
+            x = d.unconsumed_tail
+            if d.eof or (not x and len(y) < CHUNK):     # a full CHUNK may leave output inside d
+                break
 
 
 def witness_text(w: Dict[str, Any]) -> str:
@@ -81,16 +100,25 @@ def write(path: str, header: Dict[str, Any], entries: Iterable[Dict[str, Any]]) 
 def read_head(f: BinaryIO, where: str) -> Tuple[Optional[Dict[str, Any]], int]:
     """Return (the first member's JSON, its length) if f is a bundle of format 2, else (None, 0)."""
     d, out, n = zlib.decompressobj(31), bytearray(), 0
-    try:
-        while not d.eof:
+
+    def chunks():
+        nonlocal n
+        while True:
             x = f.read(CHUNK)
             if not x:
-                break
-            out += d.decompress(x)
+                return
             n += len(x)
+            yield x
+    try:
+        for y in inflate(d, chunks(), MAX_INDEX, 'The first member of %s' % where):
+            out += y
             k = out.find(b'\n')
             if k >= 0 and out[:k].rstrip().endswith(b'"curves": ['):
                 return None, 0      # the first line of a bundle of rankbound 3.0
+            if 0 <= k < len(out) - 1:
+                return None, 0      # the first member of a bundle of format 2 is one line
+            if d.eof:
+                break
     except zlib.error:
         return None, 0
     if not d.eof or out.find(b'\n') != len(out) - 1:
@@ -127,11 +155,16 @@ def take(chunks: Iterable[bytes], sha256: str, out: Optional[str], raw: bool, wh
     its content (out None: only check).  Raise ValueError (out not written) otherwise; return out."""
     d, h = zlib.decompressobj(31), hashlib.sha256()
     with runtime.atomic_file(out) if out else open(os.devnull, 'wb') as o:
-        try:
+        def members():
             for x in chunks:
-                y = d.decompress(x)
+                if raw:
+                    o.write(x)
+                yield x
+        try:
+            for y in inflate(d, members(), MAX_WITNESS, where):
                 h.update(y)
-                o.write(x if raw else y)
+                if not raw:
+                    o.write(y)
         except zlib.error as e:
             raise ValueError('%s is damaged (%s).' % (where, e))
         if not d.eof or d.unused_data:
@@ -178,7 +211,8 @@ def entries(path: str) -> Iterator[Dict[str, Any]]:
             check_index(e, k, path)
             d = zlib.decompressobj(31)
             try:
-                text = b''.join(d.decompress(x) for x in read_range(path, e['offset'], e['length']))
+                text = b''.join(inflate(d, read_range(path, e['offset'], e['length']), MAX_WITNESS,
+                                        'The witness of %s in %s' % (e['name'], path)))
             except zlib.error as x:
                 raise ValueError('%s is damaged (%s).' % (path, x))
             if not d.eof:

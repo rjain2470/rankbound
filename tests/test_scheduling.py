@@ -168,13 +168,13 @@ class TestCheckFirst(unittest.TestCase):
         w = tmpdir(self)
         E = ','.join(map(str, E571))
         with self.assertLogs('rankbound', 'INFO'), redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(['bound', E, '--shard', '2/2', '--dir', w, '--compute']), 0)
+            self.assertEqual(cli.main(['bound', E, '--shard', '2/2', '--dir', w]), 0)
         S = State(os.path.join(w, N571))
         names = S.finished()
         self.assertNotIn(jobs.slice_name('F', S.params()['q0']), names)       # the gap: shard 1's first slice
         out = io.StringIO()
         with self.assertLogs('rankbound', 'INFO') as lg, redirect_stdout(out):
-            self.assertEqual(cli.main(['bound', E, '--r', '0', '--dir', w, '--compute', '--json']), 0)
+            self.assertEqual(cli.main(['bound', E, '--r', '0', '--dir', w, '--json']), 0)
         res = json.loads(out.getvalue().splitlines()[-1])
         self.assertEqual(res['rank_bound'], 0)
         self.assertEqual(S.finished(), names, lg.output)                     # nothing sieved

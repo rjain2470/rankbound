@@ -936,6 +936,14 @@ def table_row(minimal_model, index=None):
     return dict(hit) if hit else None
 
 
+def table_id(n, index=None):
+    """Return a copy of the row of witnesses.tsv with a witness for the ICARM id n (a string of digits), or None."""
+    path = index or WITNESSES
+    idx = _index(path) if os.path.isfile(path) else None
+    hit = next((r for r in (idx or {}).values() if r.get('icarm_id') == n), None)
+    return dict(hit) if hit else None
+
+
 def table_statement(row):
     """Return what the row's witness proves, in words."""
     S, r, eq = row[COL_UB], row[COL_LB], row[COL_EQ]

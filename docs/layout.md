@@ -5,6 +5,24 @@ share code. The prover (`rankbound/`) computes a rank bound and writes a witness
 verifies a witness on its own, using only PARI/GP and Python. The tests, the documentation and the build files make up
 the rest.
 
+## How a bound is computed
+
+`rankbound bound` and the Python API take each curve through the same steps of `runner.py`.
+
+1. `curve.py` checks the input, computes the reduced minimal model and the torsion, and factors the discriminant
+   (or takes the given bad primes). Given points, it proves the rank lower bound $r$.
+2. The curve is routed by its 2-torsion. With rational 2-torsion, `descent.py` bounds the rank by descent via
+   2-isogeny. Otherwise, `selmer.py` bounds the 2-Selmer rank over the cubic field from `field.py`. Its relations come
+   from `sieve.py` and the siever `sieve.c`, under the GRH, or with `--uncond` from a search up to Minkowski's bound.
+   The linear algebra goes to `linalg.py`. On either route, the Cassels–Tate pairing of `ctp.py` can lower the bound.
+3. `witness.py` writes the witness into the curve's work folder, which records each step, so that a stopped run
+   resumes where it stopped.
+4. The checker runs as a separate process on a private copy of the witness's bytes. Its verdict counts only for those
+   bytes and for the bound the route claims.
+5. The result, with the bound, the hypothesis, the witness and the verdict, is printed, or returned by the API.
+
+The checker reads only the witness and the curve. Hence, a witness written by any program can be checked the same way.
+
 ## The prover
 
 | File | Purpose |
@@ -37,8 +55,9 @@ the rest.
 
 The checker in `rankbound/check/` does not import from the prover, which `tests/test_check_imports.py` enforces. It
 treats every witness as untrusted input and recomputes what the witness claims. A verdict therefore depends only on
-the four files below, PARI/GP and Python. Every verdict records the checker's hash, which covers exactly these four
-files, and the compiled program `check` runs only if it was built from this `check.c`.
+the four files below, PARI/GP, Python, the C compiler and the C library. Every verdict records the checker's hash,
+which covers exactly these four files, and the compiled program `check` runs only if the sha256 of its source, which
+the build embeds in it, is that of this `check.c`.
 
 | File | Purpose |
 |---|---|
@@ -58,12 +77,12 @@ files, and the compiled program `check` runs only if it was built from this `che
 | `docs/witness-spec.md` | The specification of the witness formats. |
 | `docs/database.md` | The database of witnesses for the ICARM curves, and its record on Zenodo. |
 | `docs/layout.md` | This page. |
-| `witnesses.tsv` | The table of the database's curves, which `rankbound bound` consults before computing. |
+| `witnesses.tsv` | The table of the database's curves, which `rankbound lookup` reads. |
 | `pyproject.toml`, `setup.py` | The package definition. `setup.py` compiles the C programs during `pip install`. |
 | `Makefile` | The build and test targets, listed below. |
 | `CITATION.cff` | How to cite `rankbound`. |
 | `LICENSE` | The GNU General Public License, version 2 or later. |
-| `.github/workflows/test.yml` | Continuous integration on Linux and macOS. |
+| `.github/workflows/test.yml` | Continuous integration on Linux and macOS, and on Linux with Python 3.9. |
 
 ## Tests
 

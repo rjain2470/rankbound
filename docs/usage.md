@@ -7,6 +7,7 @@
 | `rankbound bound <a-invariants>` | Bounds the rank of a curve and writes a witness. |
 | `rankbound bound --estimate <a-invariants>` | Estimates the cost of a run. |
 | `rankbound status [<folder>]` | Shows the progress of the runs in a work folder. |
+| `rankbound lookup <id>...` | Prints the recorded bound of curves of the database. |
 | `rankbound check <witness>...` | Checks witnesses. |
 | `rankbound unpack <file>` | Writes the witnesses of a database file to their own files. |
 | `rankbound fetch <id>` | Downloads the witness of one curve of the database. |
@@ -27,10 +28,8 @@ number of cores it uses, and this line is left out of the examples below.
 
 If a run of `rankbound bound` is interrupted, running the same command again resumes it. The command exits with status
 0 when every curve has its result, 1 when a curve failed or its witness was rejected, 2 for a usage error, and 3 when a
-run stopped at its time limit. Curves listed in the repository's `witnesses.tsv` are looked up rather than computed,
-unless `--compute` is given. An installed copy of `rankbound` does not include `witnesses.tsv`, and so computes every
-curve. A table result comes from the database. Its witness is not a local file (`witness` is `None`) but the file
-`record_file` of the record. To verify it, download that witness from the record and run `rankbound check` on it.
+run stopped at its time limit. The command computes the bound of every curve it is given, including the curves of
+the database, whose recorded bounds `rankbound lookup` prints.
 
 Given $r$ independent rational points, the witness also proves that $\mathrm{rank}~E(\mathbb{Q}) \ge r$. For
 example, the following code proves that the curve $E: y^2 = x^3 - 25x$ has rank 1 using the generator $(-4, 6)$ of $E(\mathbb{Q})$:
@@ -73,7 +72,6 @@ $\mathrm{rank}~E(\mathbb{Q}) \le 32$, assuming the GRH, and the checker takes 36
 --max-hours H       stop after H hours (run again to resume)
 --budget H          core-hours a curve may use in all, checks included (default 3 times its estimate, at least 1)
 --dir DIR           the work folder
---compute           compute even if the curve is in the table
 --json              one JSON result per curve on stdout (schema rankbound-result-1) instead of the result lines
 -v                  also show the methods' inner steps (the work folder's run.log)
 --shard K/N         on a cluster: sieve share K of N of the curve's relations
@@ -111,11 +109,33 @@ rankbound check --json --curve a1,a2,a3,a4,a6 --max-mb 50 --max-seconds 600 NAME
 ```
 Each witness gets a verdict given by its exit status. A witness passes (0) when every check passes, and fails (1) if a check fails, the file is malformed, or when the file is for a different curve. A file that cannot be opened is a usage error (2), and a witness is not checked (3) when it is over `--max-mb` or `--max-seconds`, or when its rank check does not fit in the memory of the machine. Finally, the status is (4) when the checker could not run. With `--json`, `rankbound check` prints a JSON object per witness listing every check.
 
+## Looking up a curve
+
+`rankbound lookup <id>` prints the bound of a curve of the database as recorded in the repository's `witnesses.tsv`,
+and computes nothing. The curve is given by its ICARM id or by its a-invariants on any model, and several curves can
+be given at once. For example, for the rank-28 curve ICARM #3862:
+
+```
+$ rankbound lookup 3862
+10:45:16 icarm3862: Rank 28, assuming the GRH. Witness: icarm3862.witness.json.gz in the database record, which rankbound fetch 3862 downloads and rankbound check verifies.
+```
+
+The witness of a recorded bound is not a local file. To verify it, download it with `rankbound fetch` and run
+`rankbound check` on it. The options `--r`, `--uncond`, `--bad-primes` and `--json` work as for `rankbound bound`.
+A given `--r R` is checked against the recorded bound, and `--uncond` accepts an unconditional bound only. With
+`--json`, each curve's result has `origin` and `outcome` equal to `table`, `witness` equal to `null`, and the file of its
+witness in the record as `record_file`. In Python, `rankbound.lookup(3862)` returns the same result, or `None` when the
+table does not have a witness for the curve.
+
+The command exits with status 0 when the table has a witness for every curve given, 1 when it does not have one for
+some curve or a given `--r` exceeds its bound, and 2 for a usage error. An installed copy of `rankbound` does not
+include `witnesses.tsv`, and there `rankbound lookup` exits with status 2.
+
 ## Downloading a witness
 
 `rankbound fetch <id>` downloads the witness of one curve from the database's [record](https://doi.org/10.5281/zenodo.23479585)
 on Zenodo, by default its latest version. It reads the record's `icarm.tsv`, then only the index and the curve's byte
 range in its file, writes the witness to `./witnesses/` (or `--dir DIR`) as `rankbound unpack` would, checks its sha256 against the
-index's and the table's, and prints the `rankbound check` command that checks it. `--record RECORD` uses another
-version of the record, given by its id or DOI. The command exits with status 1 if the download fails or the sha256
+index's and the table's, and, for a record of the same version, also against `witnesses.tsv` in a clone of the repository, and prints the `rankbound check`
+command that checks it. `--record RECORD` uses another version of the record, given by its id or DOI. The command exits with status 1 if the download fails or the sha256
 does not match. See [database.md](database.md#downloading-a-witness).

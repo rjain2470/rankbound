@@ -1,6 +1,6 @@
 """The 2-descent (selmer.py): the exact 2-Selmer bound for E(Q)[2] = 0, against PARI's ellrank on small curves with known
 Sel_2, on target curves of ICARM (tests/data/selmer_targets.tsv), its witnesses through the verifier (rankbound.verify;
-the corruptions of each check are tests/test_verify_selmer.py's), the Minkowski bound and the route of rankbound()."""
+the corruptions of each check are tests/test_check_selmer.py's), the Minkowski bound and the route of rankbound()."""
 import json, os, random, shutil, tempfile, unittest
 from fractions import Fraction
 import math
@@ -345,15 +345,15 @@ class TestReducedS(unittest.TestCase):
         "none"; refused, with its estimated cost, when out of reach (a field of |d_K| ~1e22), also by --estimate --uncond."""
         d = tempfile.mkdtemp()
         try:
-            g = rankbound([0, 0, 1, -1, 0], r=1, compute=True, workdir=os.path.join(d, 'g'))
-            u = rankbound([0, 0, 1, -1, 0], r=1, compute=True, workdir=os.path.join(d, 'u'), uncond=True)
+            g = rankbound([0, 0, 1, -1, 0], r=1, workdir=os.path.join(d, 'g'))
+            u = rankbound([0, 0, 1, -1, 0], r=1, workdir=os.path.join(d, 'u'), uncond=True)
             self.assertEqual((g.grh, u.grh, g.rank_bound, u.rank_bound, u.checked), (True, False, 1, 1, True))
             self.assertEqual(witness.read(u.witness)['hypothesis'], 'none')
             from rankbound import RankboundError
             with self.assertRaisesRegex(RankboundError, r"^An unconditional bound needs Minkowski's bound [0-9.e]+, about "
                                         r"[0-9.e+]+ (hours|days|years) on 1 core, beyond the 3-hour limit. Run without "
                                         r"--uncond or give more cores.$"):
-                rankbound([0, 0, 1, -16359067, 26274178986], bad_primes=['18031737725935636520843'], compute=True,
+                rankbound([0, 0, 1, -16359067, 26274178986], bad_primes=['18031737725935636520843'],
                           workdir=os.path.join(d, 'x'), uncond=True)
             # `bound --estimate --uncond` prints the Minkowski estimate, and says when bound --uncond would refuse it
             from rankbound.cli import main
@@ -496,12 +496,12 @@ class TestRoute(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def test_route(self):
-        res = rankbound([0, 0, 1, -1, 0], r=1, compute=True, workdir=os.path.join(self.tmp, 'a'))
+        res = rankbound([0, 0, 1, -1, 0], r=1, workdir=os.path.join(self.tmp, 'a'))
         self.assertEqual((res.method, res.rank_bound, res.grh), ('2-Selmer group', 1, True))
         self.assertTrue(os.path.exists(res.witness))
-        again = rankbound([0, 0, 1, -1, 0], r=1, compute=True, workdir=os.path.join(self.tmp, 'a'))   # resumes
+        again = rankbound([0, 0, 1, -1, 0], r=1, workdir=os.path.join(self.tmp, 'a'))   # resumes
         self.assertEqual((again.witness, again.details.get('earlier')), (res.witness, True))
-        d = rankbound([0, 0, 0, -1, 0], compute=True, workdir=os.path.join(self.tmp, 'b'))
+        d = rankbound([0, 0, 0, -1, 0], workdir=os.path.join(self.tmp, 'b'))
         self.assertEqual(d.method, '2-isogeny descent')
         c37 = cv.classified(cv.from_ainvs([0, 0, 1, -1, 0]))
         from rankbound import runner

@@ -24,13 +24,13 @@ def witness_of(w):
 @unittest.skipUnless(HAVE_GP, 'PARI/GP not found')
 class TestResume(unittest.TestCase):
     def proved(self, w, **kw):
-        return rankbound.rankbound(E25, points=[(-4, 6)], compute=True, workdir=w, cores=1, **kw)
+        return rankbound.rankbound(E25, points=[(-4, 6)], workdir=w, cores=1, **kw)
 
     def test_replaced_witness_with_less(self):
         d = tmpdir(self)
         a, b = os.path.join(d, 'a'), os.path.join(d, 'b')
         self.assertTrue(self.proved(a).proved_equal)
-        rankbound.rankbound(E25, compute=True, workdir=b, cores=1)        # rank <= 1, no lower bound
+        rankbound.rankbound(E25, workdir=b, cores=1)        # rank <= 1, no lower bound
         shutil.copyfile(witness_of(b), witness_of(a))
         with self.assertRaisesRegex(Exception, 'another lower bound'):
             self.proved(a)
@@ -61,7 +61,7 @@ class TestResume(unittest.TestCase):
 class TestUnchecked(unittest.TestCase):
     def test_proved_equal_needs_the_checker(self):
         with mock.patch.object(runner, 'gp_usable', return_value=False):
-            res = rankbound.rankbound(E1, compute=True, workdir=os.path.join(tmpdir(self), 'w'), cores=1)
+            res = rankbound.rankbound(E1, workdir=os.path.join(tmpdir(self), 'w'), cores=1)
         self.assertEqual((res.rank_bound, res.verification, res.proved_equal), (0, 'unavailable', False))
 
 

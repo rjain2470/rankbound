@@ -2,7 +2,7 @@
 (Fisher 2022, Example 3.4: S 2 -> 0) and a rank-2 curve with Sha[2] = (Z/2)^2 whose points are located in the 2-descent's basis
 (S 4 -> 2), both against PARI's ellrank; a curve with Sha[4] = Z/4 x Z/4 (the pairing vanishes on Sel_2: the
 4-descent limit); no Cassels-Tate step when S is the rank lower bound or past the time limit; the reduction modulo squares and the
-fake-prime qfsolve; the route (rankbound()).  The verifier's checks of the section are test_verify_selmer.py's."""
+fake-prime qfsolve; the route (rankbound()).  The verifier's checks of the section are test_check_selmer.py's."""
 import dataclasses, json, os, shutil, tempfile, unittest
 from rankbound import ctp, curve as cv, messages, rankbound, selmer, witness
 from rankbound.check import run_gp
@@ -150,7 +150,7 @@ class TestRoute(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def test_route(self):
-        res = rankbound(E571, r=0, compute=True, workdir=os.path.join(self.tmp, 'a'))
+        res = rankbound(E571, r=0, workdir=os.path.join(self.tmp, 'a'))
         self.assertEqual((res.method, res.rank_bound, res.checked, res.proved_equal), (messages.METHODS['selmer'], 0, True, True))
         c = witness.read(res.witness)
         self.assertEqual((c['claims']['S'], c['claims']['S_ctp'], c['cassels_tate']['rank']), (2, 0, 2))

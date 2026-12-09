@@ -176,7 +176,7 @@ class TestSieve(Tmp):
             calls.append(a)
             return 99 if len(calls) == 1 else real(*a)
         with mock.patch.object(selmer, 'parity_bound', pb):
-            res = rankbound([0, 0, 1, -1, 0], r=1, compute=True, workdir=os.path.join(self.d, 'job'))
+            res = rankbound([0, 0, 1, -1, 0], r=1, workdir=os.path.join(self.d, 'job'))
         self.assertEqual((res.rank_bound, res.checked), (1, True))
         with gzip.open(res.witness, 'rt') as f:
             c = json.load(f)
@@ -191,14 +191,14 @@ class TestSieve(Tmp):
     def test_curve_only(self):
         """Without r the least bound is least(0, w): 37a1 (w = -1) curve-only has S_bk = 1 = least(0, -1), so its
         witness has no elements, with the bound the elements give (SKIP off), and is accepted."""
-        res = rankbound([0, 0, 1, -1, 0], compute=True, workdir=os.path.join(self.d, 'co'))
+        res = rankbound([0, 0, 1, -1, 0], workdir=os.path.join(self.d, 'co'))
         with gzip.open(res.witness, 'rt') as f:
             c = json.load(f)
         self.assertEqual((res.rank_bound, res.checked, c['elements'], c['claims']['v']), (1, True, [], 0))
         v = check.check(res.witness)
         self.assertEqual((v['verdict'], v['rank_upper_bound']), ('accepted', 1), v['reason'])
         with mock.patch.object(selmer, 'SKIP', False):
-            full = rankbound([0, 0, 1, -1, 0], compute=True, workdir=os.path.join(self.d, 'co_el'))
+            full = rankbound([0, 0, 1, -1, 0], workdir=os.path.join(self.d, 'co_el'))
         with gzip.open(full.witness, 'rt') as f:
             self.assertNotEqual(json.load(f)['elements'], [])
         self.assertEqual((full.rank_bound, full.checked), (res.rank_bound, True))

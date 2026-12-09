@@ -251,7 +251,7 @@ class TestWitness(unittest.TestCase):
             for k, more in enumerate(({}, {'F2ELIM_BLOCK_WORDS': '1'})):
                 w = os.path.join(d, 'w%d' % k)
                 r = subprocess.run([sys.executable, '-m', 'rankbound', 'bound', '0,-1,1,-929,-10595', '--dir', w,
-                                    '--compute', '--cores', '1'], env=dict(env, **more), capture_output=True,
+                                    '--cores', '1'], env=dict(env, **more), capture_output=True,
                                    text=True, timeout=600)
                 self.assertEqual(r.returncode, 0, r.stderr[-2000:])
                 wit = [os.path.join(p, f) for p, _, fs in os.walk(w) for f in fs if '.witness.json' in f]
